@@ -20,7 +20,6 @@ const RUN_APPROVED = "APPROVED";
 const RUN_REJECTED = "REJECTED";
 const RUN_CANCELLED = "CANCELLED";
 
-const MANAGER_APPROVAL_NODE = "manager_approval";
 const FINANCE_APPROVAL_NODE = "finance_approval";
 
 // ============================================================
@@ -132,6 +131,78 @@ function parseActiveNodes(activeNode, fallbackNodeId) {
     if (error instanceof AppError) throw error;
     return [activeNode];
   }
+}
+
+// ============================================================
+// PURCHASE REQUEST STAGE STATUS
+// ============================================================
+
+function getPurchaseRequestStageStatus(nodeIds) {
+  const isFinanceStage = nodeIds.some((nodeId) => {
+    const normalized = String(nodeId).trim().toLowerCase();
+
+    return (
+      normalized === FINANCE_APPROVAL_NODE ||
+      normalized === "finance"
+    );
+  });
+
+  return isFinanceStage ? "PENDING_FINANCE" : "IN_APPROVAL";
+}
+
+async function updatePurchaseRequestStage(
+  client,
+  context,
+  run,
+  runId,
+  previousNodes,
+  nextNodes
+) {
+  if (run.resource_type !== RESOURCE_PURCHASE_REQUEST) {
+    return null;
+  }
+
+  const nextStatus = getPurchaseRequestStageStatus(nextNodes);
+
+  const updated = await client.query(
+    `UPDATE public.purchase_requests
+     SET status = $4,
+         updated_at = now()
+     WHERE tenant_id = $1
+       AND id = $2
+       AND workflow_run_id = $3
+       AND status IN ('IN_APPROVAL', 'PENDING_FINANCE')
+     RETURNING id, request_number, status`,
+    [
+      context.tenantId,
+      run.resource_id,
+      runId,
+      nextStatus,
+    ]
+  );
+
+  if (!updated.rowCount) {
+    throw new AppError(
+      409,
+      "INVALID_STATE",
+      `Could not move the purchase request to the next workflow stage (${nextStatus}).`
+    );
+  }
+
+  await audit(
+    client,
+    context,
+    `purchase_request.${nextStatus.toLowerCase()}`,
+    run.resource_id,
+    {
+      workflowRunId: runId,
+      previousNodes,
+      activeNodes: nextNodes,
+      status: nextStatus,
+    }
+  );
+
+  return nextStatus;
 }
 
 // ============================================================
@@ -869,7 +940,7 @@ export async function listPendingTasks(context, options = {}) {
          AND t.status = $3
          AND t.assignee_id = $2
          AND r.status = $4
-       ORDER BY t.due_at NULLS LAST, t.created_at, t.id
+       ORDER BY t.due_at NULLS LAST, t.id
        LIMIT $5 OFFSET $6`,
       [
         context.tenantId,
@@ -1011,7 +1082,6 @@ export async function actOnTask(context, taskId, input = {}) {
 
     const graph = validateGraph(run.rows[0].graph);
 
-    // Make sure the task node exists in the workflow graph.
     const currentNode = graph.nodes.find(
       (node) => node.id === taskRow.node_id
     );
@@ -1031,13 +1101,13 @@ export async function actOnTask(context, taskId, input = {}) {
           ? TASK_REJECTED
           : TASK_CHANGES_REQUESTED;
 
+    // FIX: approval_tasks has no updated_at column.
     const updatedTask = await client.query(
       `UPDATE public.approval_tasks
        SET status = $3,
            action = $4,
            comment = $5,
-           acted_at = now(),
-           updated_at = now()
+           acted_at = now()
        WHERE tenant_id = $1
          AND id = $2
          AND status = $6
@@ -1075,10 +1145,10 @@ export async function actOnTask(context, taskId, input = {}) {
       requestStatus =
         action === "reject" ? "REJECTED" : "CHANGES_REQUESTED";
 
+      // FIX: approval_tasks has no updated_at column.
       await client.query(
         `UPDATE public.approval_tasks
-         SET status = 'CANCELLED',
-             updated_at = now()
+         SET status = 'CANCELLED'
          WHERE tenant_id = $1
            AND workflow_run_id = $2
            AND status = $3`,
@@ -1120,6 +1190,7 @@ export async function actOnTask(context, taskId, input = {}) {
       );
 
       if (remaining.rowCount > 0) {
+        // Other tasks in a parallel approval stage are still pending.
         await client.query(
           `UPDATE public.workflow_runs
            SET active_node = $3,
@@ -1135,6 +1206,7 @@ export async function actOnTask(context, taskId, input = {}) {
         const stage = nextApprovalStage(graph, activeNodes);
 
         if (stage.nodeIds.length > 0) {
+          // Validate the next stage before assigning tasks.
           await validateStageAssignees(
             client,
             context.tenantId,
@@ -1142,6 +1214,7 @@ export async function actOnTask(context, taskId, input = {}) {
             stage.nodeIds
           );
 
+          // Create pending tasks for the next assigned users.
           await createStageTasks(
             client,
             context,
@@ -1164,51 +1237,15 @@ export async function actOnTask(context, taskId, input = {}) {
             ]
           );
 
-          // --------------------------------------------------
-          // MANAGER APPROVED: MOVE REQUEST TO FINANCE
-          // --------------------------------------------------
-
-          if (
-            run.rows[0].resource_type === RESOURCE_PURCHASE_REQUEST &&
-            currentActiveNodes.includes(FINANCE_APPROVAL_NODE)
-          ) {
-            const financeStatusUpdate = await client.query(
-              `UPDATE public.purchase_requests
-               SET status = 'PENDING_FINANCE',
-                   updated_at = now()
-               WHERE tenant_id = $1
-                 AND id = $2
-                 AND workflow_run_id = $3
-                 AND status = 'IN_APPROVAL'`,
-              [
-                context.tenantId,
-                run.rows[0].resource_id,
-                runId,
-              ]
-            );
-
-            if (!financeStatusUpdate.rowCount) {
-              throw new AppError(
-                409,
-                "INVALID_STATE",
-                "Could not move the purchase request to Finance approval."
-              );
-            }
-
-            requestStatus = "PENDING_FINANCE";
-
-            await audit(
-              client,
-              context,
-              "purchase_request.pending_finance",
-              run.rows[0].resource_id,
-              {
-                workflowRunId: runId,
-                previousNodes: activeNodes,
-                activeNodes: currentActiveNodes,
-              }
-            );
-          }
+          // Update purchase request status for the next stage.
+          requestStatus = await updatePurchaseRequestStage(
+            client,
+            context,
+            run.rows[0],
+            runId,
+            activeNodes,
+            currentActiveNodes
+          );
 
           await audit(
             client,
@@ -1218,6 +1255,7 @@ export async function actOnTask(context, taskId, input = {}) {
             {
               activeNodes: currentActiveNodes,
               previousNodes: activeNodes,
+              purchaseRequestStatus: requestStatus,
             }
           );
         } else {
@@ -1229,6 +1267,7 @@ export async function actOnTask(context, taskId, input = {}) {
             );
           }
 
+          // All approval stages have been completed.
           runStatus = RUN_APPROVED;
           requestStatus = "APPROVED";
           currentActiveNodes = [];
@@ -1251,22 +1290,14 @@ export async function actOnTask(context, taskId, input = {}) {
     }
 
     // --------------------------------------------------------
-    // UPDATE PURCHASE REQUEST STATUS
-    //
-    // IN_APPROVAL:
-    //   Initial Manager approval stage.
-    //
-    // PENDING_FINANCE:
-    //   Finance approval stage.
-    //
-    // APPROVED / REJECTED / CHANGES_REQUESTED:
-    //   Final workflow decisions.
+    // FINAL PURCHASE REQUEST STATUS
     // --------------------------------------------------------
 
     if (
       run.rows[0].resource_type === RESOURCE_PURCHASE_REQUEST &&
-      requestStatus &&
-      requestStatus !== "PENDING_FINANCE"
+      ["APPROVED", "REJECTED", "CHANGES_REQUESTED"].includes(
+        requestStatus
+      )
     ) {
       const updatedRequest = await client.query(
         `UPDATE public.purchase_requests
@@ -1279,7 +1310,8 @@ export async function actOnTask(context, taskId, input = {}) {
          WHERE tenant_id = $1
            AND id = $2
            AND workflow_run_id = $4
-           AND status IN ('IN_APPROVAL', 'PENDING_FINANCE')`,
+           AND status IN ('IN_APPROVAL', 'PENDING_FINANCE')
+         RETURNING id, request_number, requester_id, status`,
         [
           context.tenantId,
           run.rows[0].resource_id,
@@ -1296,39 +1328,28 @@ export async function actOnTask(context, taskId, input = {}) {
         );
       }
 
-      const purchaseRequest = await client.query(
-        `SELECT requester_id, request_number
-         FROM public.purchase_requests
-         WHERE tenant_id = $1 AND id = $2`,
-        [
-          context.tenantId,
-          run.rows[0].resource_id,
-        ]
+      const purchaseRequest = updatedRequest.rows[0];
+      const requestNumber = purchaseRequest.request_number;
+
+      const subject =
+        requestStatus === "APPROVED"
+          ? `Purchase request ${requestNumber} was approved`
+          : requestStatus === "REJECTED"
+            ? `Purchase request ${requestNumber} was rejected`
+            : `Changes were requested for purchase request ${requestNumber}`;
+
+      await enqueueInAppNotification(
+        client,
+        context.tenantId,
+        purchaseRequest.requester_id,
+        `purchase_request.${requestStatus.toLowerCase()}`,
+        subject,
+        {
+          purchaseRequestId: run.rows[0].resource_id,
+          requestNumber,
+          status: requestStatus,
+        }
       );
-
-      if (purchaseRequest.rowCount) {
-        const requestNumber = purchaseRequest.rows[0].request_number;
-
-        const subject =
-          requestStatus === "APPROVED"
-            ? `Purchase request ${requestNumber} was approved`
-            : requestStatus === "REJECTED"
-              ? `Purchase request ${requestNumber} was rejected`
-              : `Changes were requested for purchase request ${requestNumber}`;
-
-        await enqueueInAppNotification(
-          client,
-          context.tenantId,
-          purchaseRequest.rows[0].requester_id,
-          `purchase_request.${requestStatus.toLowerCase()}`,
-          subject,
-          {
-            purchaseRequestId: run.rows[0].resource_id,
-            requestNumber,
-            status: requestStatus,
-          }
-        );
-      }
     }
 
     // --------------------------------------------------------
@@ -1350,19 +1371,33 @@ export async function actOnTask(context, taskId, input = {}) {
       }
     );
 
+    // --------------------------------------------------------
+    // RESPONSE
+    // --------------------------------------------------------
+
+    let message;
+
+    if (action === "approve") {
+      if (requestStatus === "APPROVED") {
+        message = "Purchase request approved successfully.";
+      } else if (requestStatus === "PENDING_FINANCE") {
+        message = "Approval successful. Request forwarded to Finance.";
+      } else if (requestStatus === "IN_APPROVAL") {
+        message =
+          "Approval successful. Request forwarded to the next assigned approval stage.";
+      } else {
+        message =
+          "Approval successful. Remaining approvals are being processed.";
+      }
+    } else if (action === "reject") {
+      message = "Purchase request rejected successfully.";
+    } else {
+      message = "Changes requested successfully.";
+    }
+
     return {
       success: true,
-      message:
-        action === "approve"
-          ? requestStatus === "APPROVED"
-            ? "Purchase request approved successfully."
-            : requestStatus === "PENDING_FINANCE"
-              ? "Manager approval successful. Request moved to Finance approval."
-              : "Approval successful. Workflow moved to the next stage."
-          : action === "reject"
-            ? "Purchase request rejected successfully."
-            : "Changes requested successfully.",
-
+      message,
       task: updatedTask.rows[0],
       workflowRunStatus: runStatus,
       purchaseRequestStatus: requestStatus,

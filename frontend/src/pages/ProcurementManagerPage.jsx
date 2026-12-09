@@ -1,220 +1,92 @@
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
 
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  LayoutDashboard,
-  ClipboardList,
-  ShoppingCart,
-  Users,
-  Truck,
-  Wallet,
-  FileCheck,
-  BarChart3,
   Search,
-  Bell,
-  Menu,
-  X,
-  ChevronDown,
-  ChevronRight,
-  Download,
-  Filter,
-  Eye,
-  Check,
-  XCircle,
-  Clock3,
-  TrendingUp,
-  Package,
-  Building2,
-  CalendarDays,
-  ArrowUpRight,
-  ShieldCheck,
-  LogOut,
-  Settings,
-  CircleHelp,
   RefreshCw,
-  IndianRupee,
-  AlertCircle,
   CheckCircle2,
+  XCircle,
+  Clock,
+  FileText,
+  IndianRupee,
+  User,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  X,
+  AlertCircle,
+  LoaderCircle,
+  ClipboardList,
+  ShieldCheck,
+  MessageSquare,
+  ArrowRight,
 } from "lucide-react";
 
-import "./ProcurementManagerPage.css";
-
-// ---------------------------------------------------------
+// ============================================================
 // API CONFIGURATION
-// ---------------------------------------------------------
+// ============================================================
 
-const API_BASE_URL = (
+const configuredApi = (
   import.meta.env.VITE_API_BASE_URL ||
   "http://localhost:5000/api/v1"
 ).replace(/\/+$/, "");
+
+const API_BASE = configuredApi.endsWith("/api/v1")
+  ? configuredApi
+  : `${configuredApi}/api/v1`;
 
 const getToken = () =>
   localStorage.getItem("token") ||
   localStorage.getItem("accessToken") ||
   localStorage.getItem("authToken");
 
-const apiRequest = async (endpoint, options = {}) => {
-  const token = getToken();
+// ============================================================
+// HELPERS
+// ============================================================
 
-  if (!token) {
-    throw new Error("Your session has expired. Please sign in again.");
-  }
+const getTaskId = (task) =>
+  task?.id ||
+  task?.task_id ||
+  task?.taskId ||
+  task?.approval_task_id ||
+  "";
 
-  const headers = {
-    Accept: "application/json",
-    Authorization: `Bearer ${token}`,
-    ...options.headers,
-  };
+const getRequestNumber = (task) =>
+  task?.request_number ||
+  task?.requestNumber ||
+  task?.resource_id ||
+  "Request";
 
-  if (options.body !== undefined && !headers["Content-Type"]) {
-    headers["Content-Type"] = "application/json";
-  }
+const getAmount = (task) => {
+  const amount =
+    task?.total_amount ??
+    task?.totalAmount ??
+    task?.amount ??
+    0;
 
-  let response;
+  const currency = task?.currency || "INR";
 
-  try {
-    response = await fetch(`${API_BASE_URL}${endpoint}`, {
-      ...options,
-      credentials: "include",
-      headers,
-    });
-  } catch {
-    throw new Error(
-      "Unable to connect to the ETDOX backend. Check that the backend server is running."
-    );
-  }
+  const numericAmount = Number(amount);
 
-  const contentType = response.headers.get("content-type") || "";
-
-  let result;
+  if (!Number.isFinite(numericAmount)) return `${currency} ${amount}`;
 
   try {
-    result = contentType.includes("application/json")
-      ? await response.json()
-      : await response.text();
+    return new Intl.NumberFormat("en-IN", {
+      style: "currency",
+      currency,
+      maximumFractionDigits: 2,
+    }).format(numericAmount);
   } catch {
-    result = null;
+    return `${currency} ${numericAmount.toLocaleString("en-IN")}`;
   }
-
-  if (!response.ok) {
-    const message =
-      typeof result === "object" && result !== null
-        ? result.message || result.error
-        : result;
-
-    if (response.status === 401) {
-      throw new Error("Session expired. Please sign in again.");
-    }
-
-    if (response.status === 403) {
-      throw new Error(
-        message || "You do not have permission to access this resource."
-      );
-    }
-
-    if (response.status === 404) {
-      throw new Error(
-        message || `The API endpoint ${endpoint} was not found.`
-      );
-    }
-
-    throw new Error(
-      message || `Request failed with status ${response.status}.`
-    );
-  }
-
-  if (
-    result &&
-    typeof result === "object" &&
-    result.success === false
-  ) {
-    throw new Error(result.message || "The backend request failed.");
-  }
-
-  return result;
 };
-
-// ---------------------------------------------------------
-// RESPONSE NORMALIZERS
-// ---------------------------------------------------------
-
-const extractRecords = (response) => {
-  if (Array.isArray(response)) return response;
-
-  if (Array.isArray(response?.data)) return response.data;
-  if (Array.isArray(response?.items)) return response.items;
-  if (Array.isArray(response?.results)) return response.results;
-
-  if (Array.isArray(response?.data?.items)) {
-    return response.data.items;
-  }
-
-  if (Array.isArray(response?.data?.results)) {
-    return response.data.results;
-  }
-
-  if (Array.isArray(response?.data?.data)) {
-    return response.data.data;
-  }
-
-  if (Array.isArray(response?.data?.data?.items)) {
-    return response.data.data.items;
-  }
-
-  return [];
-};
-
-const extractObject = (response) =>
-  response?.data?.data ||
-  response?.data ||
-  response ||
-  {};
-
-const firstValue = (object, keys, fallback = "") => {
-  for (const key of keys) {
-    const value = object?.[key];
-
-    if (
-      value !== undefined &&
-      value !== null &&
-      value !== ""
-    ) {
-      return value;
-    }
-  }
-
-  return fallback;
-};
-
-const toNumber = (value) => {
-  if (typeof value === "string") {
-    value = value.replace(/[₹,\s]/g, "");
-  }
-
-  const number = Number(value);
-
-  return Number.isFinite(number) ? number : 0;
-};
-
-const formatCurrency = (amount, currency = "INR") =>
-  new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: currency || "INR",
-    maximumFractionDigits: 0,
-  }).format(toNumber(amount));
 
 const formatDate = (value) => {
-  if (!value) return "—";
+  if (!value) return "Not available";
 
   const date = new Date(value);
 
-  if (Number.isNaN(date.getTime())) {
-    return String(value);
-  }
+  if (Number.isNaN(date.getTime())) return "Not available";
 
   return date.toLocaleDateString("en-IN", {
     day: "2-digit",
@@ -223,2841 +95,1320 @@ const formatDate = (value) => {
   });
 };
 
-const normalizeStatus = (value, fallback = "Pending") => {
-  if (!value) return fallback;
+const getStageName = (task) => {
+  const node = task?.active_node || task?.node_id || "";
 
-  const status = String(value)
-    .replace(/[_-]/g, " ")
-    .trim()
-    .toLowerCase();
-
-  const statusMap = {
-    submitted: "Pending",
-    pending: "Pending",
-    "pending approval": "Pending",
-    "awaiting approval": "Pending",
-    "pending approval request": "Pending",
-
-    "under review": "Under Review",
-    "in review": "Under Review",
-    reviewing: "Under Review",
-
-    approved: "Approved",
-    rejected: "Rejected",
-    declined: "Rejected",
-
-    issued: "Issued",
-    acknowledged: "Acknowledged",
-    delivered: "Delivered",
-    received: "Delivered",
-    "in transit": "In Transit",
-
-    cancelled: "Cancelled",
-    canceled: "Cancelled",
-
-    paid: "Paid",
-    unpaid: "Unpaid",
-    overdue: "Overdue",
-    matched: "Matched",
-    "partially paid": "Partially Paid",
-
-    active: "Active",
-    inactive: "Inactive",
-    suspended: "Suspended",
-    draft: "Draft",
-    closed: "Closed",
-    exception: "Exception",
-  };
-
-  return (
-    statusMap[status] ||
-    status.replace(/\b\w/g, (letter) => letter.toUpperCase())
-  );
+  return String(node)
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase()) ||
+    "Approval";
 };
 
-const getStatusClass = (status) =>
-  String(status || "pending")
-    .toLowerCase()
-    .replace(/\s+/g, "-");
+// ============================================================
+// MAIN COMPONENT
+// ============================================================
 
-const getPriority = (item) => {
-  const value = String(
-    firstValue(
-      item,
-      ["priority", "urgency", "requestPriority"],
-      "Medium"
-    )
-  ).toLowerCase();
-
-  if (value.includes("high") || value.includes("urgent")) {
-    return "High";
-  }
-
-  if (value.includes("low")) {
-    return "Low";
-  }
-
-  return "Medium";
-};
-
-const getNestedName = (value) => {
-  if (typeof value === "string") return value;
-
-  if (value && typeof value === "object") {
-    return firstValue(value, ["name", "fullName", "companyName"], "—");
-  }
-
-  return "—";
-};
-
-// ---------------------------------------------------------
-// DATA NORMALIZERS
-// ---------------------------------------------------------
-
-const normalizeApproval = (item) => ({
-  ...item,
-
-  apiId: firstValue(
-    item,
-    ["id", "requestId", "purchaseRequestId"]
-  ),
-
-  id: firstValue(
-    item,
-    [
-      "requestNumber",
-      "requestNo",
-      "prNumber",
-      "referenceNumber",
-      "code",
-    ],
-    firstValue(item, ["id"], "Unknown request")
-  ),
-
-  title: firstValue(
-    item,
-    [
-      "title",
-      "productName",
-      "itemName",
-      "description",
-      "name",
-    ],
-    "Purchase request"
-  ),
-
-  requester: firstValue(
-    item,
-    [
-      "requesterName",
-      "requestedByName",
-      "employeeName",
-      "createdByName",
-    ],
-    getNestedName(item.requestedBy)
-  ),
-
-  department: firstValue(
-    item,
-    ["departmentName", "department", "department_name"],
-    getNestedName(item.department)
-  ),
-
-  supplier: firstValue(
-    item,
-    ["supplierName", "vendorName"],
-    getNestedName(item.supplier)
-  ),
-
-  amount: toNumber(
-    firstValue(
-      item,
-      [
-        "totalAmount",
-        "amount",
-        "estimatedAmount",
-        "requestedAmount",
-        "total",
-      ],
-      0
-    )
-  ),
-
-  date: formatDate(
-    firstValue(
-      item,
-      [
-        "createdAt",
-        "requestDate",
-        "submittedAt",
-        "created_at",
-      ]
-    )
-  ),
-
-  priority: getPriority(item),
-
-  status: normalizeStatus(
-    firstValue(
-      item,
-      ["status", "approvalStatus", "requestStatus"]
-    )
-  ),
-});
-
-const normalizeOrder = (item) => ({
-  ...item,
-
-  apiId: firstValue(
-    item,
-    ["id", "purchaseOrderId"]
-  ),
-
-  id: firstValue(
-    item,
-    [
-      "poNumber",
-      "orderNumber",
-      "purchaseOrderNumber",
-      "referenceNumber",
-      "code",
-    ],
-    firstValue(item, ["id"], "Unknown order")
-  ),
-
-  title: firstValue(
-    item,
-    ["title", "description", "itemName", "productName"],
-    "Purchase order"
-  ),
-
-  supplier: firstValue(
-    item,
-    ["supplierName", "vendorName"],
-    getNestedName(item.supplier)
-  ),
-
-  department: firstValue(
-    item,
-    ["departmentName", "department"],
-    getNestedName(item.department)
-  ),
-
-  amount: toNumber(
-    firstValue(
-      item,
-      ["totalAmount", "amount", "grandTotal", "total"],
-      0
-    )
-  ),
-
-  date: formatDate(
-    firstValue(
-      item,
-      ["createdAt", "orderDate", "issueDate", "created_at"]
-    )
-  ),
-
-  delivery: formatDate(
-    firstValue(
-      item,
-      [
-        "expectedDeliveryDate",
-        "deliveryDate",
-        "expectedDate",
-      ]
-    )
-  ),
-
-  status: normalizeStatus(
-    firstValue(item, ["status", "orderStatus", "poStatus"])
-  ),
-});
-
-const normalizeSupplier = (item) => ({
-  ...item,
-
-  apiId: firstValue(item, ["id", "supplierId"]),
-
-  name: firstValue(
-    item,
-    ["name", "supplierName", "companyName"],
-    "Unnamed supplier"
-  ),
-
-  category: firstValue(
-    item,
-    ["category", "supplierCategory", "type"],
-    "—"
-  ),
-
-  orders: toNumber(
-    firstValue(
-      item,
-      ["totalOrders", "ordersCount", "orderCount"],
-      0
-    )
-  ),
-
-  spend: toNumber(
-    firstValue(
-      item,
-      ["totalSpend", "totalAmount", "spend"],
-      0
-    )
-  ),
-
-  rating: firstValue(
-    item,
-    ["rating", "averageRating"],
-    null
-  ),
-
-  status: normalizeStatus(
-    firstValue(item, ["status"], "Active")
-  ),
-});
-
-const normalizeBudget = (item) => ({
-  ...item,
-
-  apiId: firstValue(item, ["id", "budgetId"]),
-
-  name: firstValue(
-    item,
-    [
-      "name",
-      "departmentName",
-      "department",
-      "budgetName",
-    ],
-    "Unnamed budget"
-  ),
-
-  department: firstValue(
-    item,
-    ["department", "departmentName"],
-    getNestedName(item.department)
-  ),
-
-  allocated: toNumber(
-    firstValue(
-      item,
-      [
-        "allocatedAmount",
-        "allocated",
-        "totalAllocated",
-      ],
-      0
-    )
-  ),
-
-  // Use the actual database "spent" value.
-  // Do not treat "committed" or "reserved" as actual spend.
-  spent: toNumber(
-    firstValue(
-      item,
-      ["spentAmount", "spent", "actualSpend"],
-      0
-    )
-  ),
-
-  committed: toNumber(
-    firstValue(item, ["committed"], 0)
-  ),
-
-  reserved: toNumber(
-    firstValue(item, ["reserved"], 0)
-  ),
-
-  currency: firstValue(item, ["currency"], "INR"),
-
-  status: normalizeStatus(
-    firstValue(item, ["status"], "Active")
-  ),
-});
-
-const normalizeInvoice = (item) => ({
-  ...item,
-
-  apiId: firstValue(item, ["id", "invoiceId"]),
-
-  id: firstValue(
-    item,
-    [
-      "invoiceNumber",
-      "invoiceNo",
-      "referenceNumber",
-      "number",
-    ],
-    firstValue(item, ["id"], "Unknown invoice")
-  ),
-
-  supplier: firstValue(
-    item,
-    ["supplierName", "vendorName"],
-    getNestedName(item.supplier)
-  ),
-
-  amount: toNumber(
-    firstValue(
-      item,
-      [
-        "totalAmount",
-        "amount",
-        "invoiceAmount",
-        "total",
-      ],
-      0
-    )
-  ),
-
-  date: formatDate(
-    firstValue(
-      item,
-      [
-        "invoiceDate",
-        "createdAt",
-        "created_at",
-        "date",
-      ]
-    )
-  ),
-
-  dueDate: formatDate(
-    firstValue(item, ["dueDate", "paymentDueDate"])
-  ),
-
-  status: normalizeStatus(
-    firstValue(
-      item,
-      ["status", "invoiceStatus", "paymentStatus"]
-    )
-  ),
-});
-
-// ---------------------------------------------------------
-// COMPONENT
-// ---------------------------------------------------------
-
-function ProcurementManagerPage() {
-  const [activePage, setActivePage] = useState("Overview");
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-
-  const [search, setSearch] = useState("");
-  const [approvalFilter, setApprovalFilter] = useState("All");
-  const [orderFilter, setOrderFilter] = useState("All");
-
-  const [approvals, setApprovals] = useState([]);
-  const [orders, setOrders] = useState([]);
-  const [suppliers, setSuppliers] = useState([]);
-  const [budgets, setBudgets] = useState([]);
-  const [invoices, setInvoices] = useState([]);
-  const [analytics, setAnalytics] = useState({});
+export default function ProcurementManagerPage() {
+  const [tasks, setTasks] = useState([]);
+  const [total, setTotal] = useState(0);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [pageErrors, setPageErrors] = useState([]);
-  const [actionLoading, setActionLoading] = useState(false);
+  const [error, setError] = useState("");
 
-  const [selectedItem, setSelectedItem] = useState(null);
-  const [modalType, setModalType] = useState("");
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
 
-  const [notificationOpen, setNotificationOpen] = useState(false);
-  const [profileOpen, setProfileOpen] = useState(false);
+  const [page, setPage] = useState(0);
+  const pageSize = 50;
 
-  const [toast, setToast] = useState("");
-  const [comments, setComments] = useState("");
+  const [selectedTask, setSelectedTask] = useState(null);
+  const [comment, setComment] = useState("");
+  const [action, setAction] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [actionError, setActionError] = useState("");
 
-  // -------------------------------------------------------
-  // TOAST
-  // -------------------------------------------------------
+  // ==========================================================
+  // API REQUEST
+  // ==========================================================
 
-  const showToast = useCallback((message) => {
-    setToast(message);
+  const apiRequest = useCallback(async (endpoint, options = {}) => {
+    const token = getToken();
 
-    window.setTimeout(() => {
-      setToast((current) =>
-        current === message ? "" : current
+    if (!token) {
+      throw new Error(
+        "Authentication token not found. Please log in again."
       );
-    }, 3000);
+    }
+
+    const response = await fetch(`${API_BASE}${endpoint}`, {
+      ...options,
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        ...options.headers,
+      },
+    });
+
+    if (response.status === 204) return null;
+
+    const result = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      throw new Error(
+        result?.message ||
+        result?.error ||
+        `Request failed with status ${response.status}`
+      );
+    }
+
+    return result;
   }, []);
 
-  // -------------------------------------------------------
-  // FETCH ALL MODULES
-  // -------------------------------------------------------
+  // ==========================================================
+  // LOAD PENDING APPROVALS
+  // ==========================================================
 
-  const fetchAllData = useCallback(
-    async (isRefresh = false) => {
-      if (isRefresh) {
+  const loadTasks = useCallback(async (showRefresh = false) => {
+    try {
+      if (showRefresh) {
         setRefreshing(true);
       } else {
         setLoading(true);
       }
 
-      setPageErrors([]);
+      setError("");
 
-      const requests = [
-        {
-          name: "Approvals",
-          endpoint: "/approvals?page=1&limit=100",
-          setter: setApprovals,
-          normalize: normalizeApproval,
-        },
-        {
-          name: "Purchase Orders",
-          endpoint: "/purchase-orders?limit=100&offset=0",
-          setter: setOrders,
-          normalize: normalizeOrder,
-        },
-        {
-          name: "Suppliers",
-          endpoint: "/suppliers?page=1&limit=100",
-          setter: setSuppliers,
-          normalize: normalizeSupplier,
-        },
-        {
-          name: "Budgets",
-          endpoint: "/budgets?page=1&limit=100",
-          setter: setBudgets,
-          normalize: normalizeBudget,
-        },
-        {
-          name: "Invoices",
-          endpoint: "/invoices?page=1&limit=100",
-          setter: setInvoices,
-          normalize: normalizeInvoice,
-        },
-        {
-          name: "Analytics",
-          endpoint: "/analytics/dashboard",
-          setter: setAnalytics,
-          normalize: extractObject,
-        },
-      ];
+      const result = await apiRequest(
+        `/workflows/tasks/pending?limit=${pageSize}&offset=${page * pageSize}&_=${Date.now()}`,
+        { method: "GET" }
+      );
 
-      try {
-        const results = await Promise.allSettled(
-          requests.map((request) =>
-            apiRequest(request.endpoint)
-          )
-        );
+      // Controller returns { data, total, pagination }
+      const records = Array.isArray(result?.data)
+        ? result.data
+        : [];
 
-        const errors = [];
-
-        results.forEach((result, index) => {
-          const request = requests[index];
-
-          if (result.status === "fulfilled") {
-            const response = result.value;
-
-            if (request.name === "Analytics") {
-              request.setter(
-                request.normalize(response)
-              );
-            } else {
-              request.setter(
-                extractRecords(response).map(
-                  request.normalize
-                )
-              );
-            }
-          } else {
-            errors.push({
-              name: request.name,
-              message:
-                result.reason?.message ||
-                "Unable to load data.",
-            });
-          }
-        });
-
-        setPageErrors(errors);
-
-        if (isRefresh && errors.length === 0) {
-          showToast("All procurement data refreshed.");
-        }
-
-        if (errors.length > 0) {
-          showToast(
-            `${errors.length} section(s) could not be loaded. Check the displayed errors.`
-          );
-        }
-      } catch (error) {
-        setPageErrors([
-          {
-            name: "Dashboard",
-            message:
-              error.message ||
-              "Unable to load procurement dashboard.",
-          },
-        ]);
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
-      }
-    },
-    [showToast]
-  );
+      setTasks(records);
+      setTotal(Number(result?.total ?? records.length));
+    } catch (err) {
+      setError(err.message || "Unable to load pending approvals.");
+      setTasks([]);
+      setTotal(0);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [apiRequest, page]);
 
   useEffect(() => {
-    fetchAllData();
-  }, [fetchAllData]);
+    loadTasks();
+  }, [loadTasks]);
 
-  // -------------------------------------------------------
-  // DERIVED DATA
-  // -------------------------------------------------------
+  // ==========================================================
+  // FILTER TASKS
+  // ==========================================================
 
-  const pendingCount = approvals.filter((item) =>
-    ["Pending", "Under Review"].includes(item.status)
-  ).length;
+  const filteredTasks = useMemo(() => {
+    let result = [...tasks];
 
-  const filteredApprovals = useMemo(() => {
-    return approvals.filter((item) => {
-      const text = [
-        item.id,
-        item.title,
-        item.requester,
-        item.department,
-        item.supplier,
-      ]
-        .join(" ")
-        .toLowerCase();
+    if (search.trim()) {
+      const query = search.toLowerCase();
 
-      const matchesSearch = text.includes(
-        search.toLowerCase()
+      result = result.filter((task) => {
+        const searchable = [
+          getRequestNumber(task),
+          task?.workflow_name,
+          task?.requester_id,
+          task?.resource_id,
+          task?.active_node,
+          task?.description,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+
+        return searchable.includes(query);
+      });
+    }
+
+    if (filter === "high-value") {
+      result = result.filter(
+        (task) => Number(task?.total_amount || 0) >= 100000
       );
+    }
 
-      const matchesFilter =
-        approvalFilter === "All" ||
-        item.status === approvalFilter;
+    return result;
+  }, [tasks, search, filter]);
 
-      return matchesSearch && matchesFilter;
-    });
-  }, [approvals, search, approvalFilter]);
+  // ==========================================================
+  // APPROVE / REJECT MODAL
+  // ==========================================================
 
-  const filteredOrders = useMemo(() => {
-    return orders.filter((item) => {
-      const text = [
-        item.id,
-        item.title,
-        item.supplier,
-        item.department,
-      ]
-        .join(" ")
-        .toLowerCase();
-
-      const matchesSearch = text.includes(
-        search.toLowerCase()
-      );
-
-      const matchesFilter =
-        orderFilter === "All" ||
-        item.status === orderFilter;
-
-      return matchesSearch && matchesFilter;
-    });
-  }, [orders, search, orderFilter]);
-
-  const totalSpend = toNumber(
-    firstValue(
-      analytics,
-      [
-        "totalSpend",
-        "totalProcurementSpend",
-        "total_spend",
-      ],
-      orders.reduce(
-        (sum, item) => sum + item.amount,
-        0
-      )
-    )
-  );
-
-  const totalRequests = toNumber(
-    firstValue(
-      analytics?.purchaseRequests,
-      ["total", "totalRequests", "count"],
-      approvals.length
-    )
-  );
-
-  const activeOrders = orders.filter(
-    (item) =>
-      !["Delivered", "Cancelled"].includes(item.status)
-  ).length;
-
-  const totalAllocated = budgets.reduce(
-    (sum, item) => sum + item.allocated,
-    0
-  );
-
-  const totalBudgetSpent = budgets.reduce(
-    (sum, item) => sum + item.spent,
-    0
-  );
-
-  const invoicePending = invoices.filter((item) =>
-    [
-      "Pending",
-      "Under Review",
-      "Unpaid",
-      "Overdue",
-    ].includes(item.status)
-  ).length;
-
-  const invoiceMatched = invoices.filter((item) =>
-    ["Matched", "Paid"].includes(item.status)
-  ).length;
-
-  const invoiceExceptions = invoices.filter((item) =>
-    [
-      "Rejected",
-      "Overdue",
-      "Exception",
-    ].includes(item.status)
-  ).length;
-
-  // -------------------------------------------------------
-  // MODAL
-  // -------------------------------------------------------
-
-  const openDetails = (item, type) => {
-    setSelectedItem(item);
-    setModalType(type);
-    setComments("");
+  const openActionModal = (task, selectedAction) => {
+    setSelectedTask(task);
+    setAction(selectedAction);
+    setComment("");
+    setActionError("");
   };
 
-  const closeModal = () => {
-    if (actionLoading) return;
+  const closeActionModal = () => {
+    if (submitting) return;
 
-    setSelectedItem(null);
-    setModalType("");
-    setComments("");
+    setSelectedTask(null);
+    setAction("");
+    setComment("");
+    setActionError("");
   };
 
-  // -------------------------------------------------------
-  // APPROVAL ACTIONS
-  // -------------------------------------------------------
+  // ==========================================================
+  // SUBMIT APPROVAL ACTION
+  // ==========================================================
 
-  const updateApproval = async (status) => {
-    if (!selectedItem?.apiId) {
-      showToast(
-        "The backend approval UUID is missing for this record."
+  const submitAction = async () => {
+    const taskId = getTaskId(selectedTask);
+
+    if (!taskId) {
+      setActionError(
+        "Task ID is missing from the API response. Check the repository response."
       );
       return;
     }
 
-    setActionLoading(true);
+    if (!["approve", "reject"].includes(action)) {
+      setActionError("Invalid approval action.");
+      return;
+    }
 
     try {
-      const action =
-        status === "Approved" ? "approve" : "reject";
+      setSubmitting(true);
+      setActionError("");
 
-      await apiRequest(
-        `/approvals/${encodeURIComponent(
-          selectedItem.apiId
-        )}/${action}`,
+      const result = await apiRequest(
+        `/workflows/tasks/${encodeURIComponent(taskId)}/actions`,
         {
           method: "POST",
-          body: JSON.stringify({ comments }),
+          body: JSON.stringify({
+            action,
+            comment: comment.trim(),
+          }),
         }
       );
 
-      showToast(
-        status === "Approved"
-          ? "Purchase request approved successfully."
-          : "Purchase request rejected successfully."
+      const responseMessage =
+        result?.data?.message ||
+        result?.message ||
+        (action === "approve"
+          ? "Request approved successfully."
+          : "Request rejected successfully.");
+
+      setSelectedTask(null);
+      setComment("");
+      setAction("");
+
+      await loadTasks(true);
+
+      window.alert(responseMessage);
+    } catch (err) {
+      setActionError(
+        err.message || "Unable to process this approval."
       );
-
-      closeModalAfterAction();
-
-      await fetchAllData(true);
-    } catch (error) {
-      showToast(error.message);
     } finally {
-      setActionLoading(false);
+      setSubmitting(false);
     }
   };
 
-  // -------------------------------------------------------
-  // PURCHASE ORDER ACTIONS
-  // -------------------------------------------------------
+  // ==========================================================
+  // SUMMARY
+  // ==========================================================
 
-  const updateOrderStatus = async (action) => {
-    if (!selectedItem?.apiId) {
-      showToast(
-        "The purchase-order UUID is missing for this record."
-      );
-      return;
-    }
+  const pendingCount = total;
 
-    setActionLoading(true);
+  const highValueCount = tasks.filter(
+    (task) => Number(task?.total_amount || 0) >= 100000
+  ).length;
 
-    try {
-      await apiRequest(
-        `/purchase-orders/${encodeURIComponent(
-          selectedItem.apiId
-        )}/${action}`,
-        {
-          method: "POST",
-          body: JSON.stringify({}),
-        }
-      );
+  const currentPage = page + 1;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
-      const labels = {
-        approve: "Purchase order approved.",
-        issue: "Purchase order issued.",
-        acknowledge: "Purchase order acknowledged.",
-      };
-
-      showToast(
-        labels[action] ||
-          "Purchase order updated successfully."
-      );
-
-      closeModalAfterAction();
-
-      await fetchAllData(true);
-    } catch (error) {
-      showToast(error.message);
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const closeModalAfterAction = () => {
-    setSelectedItem(null);
-    setModalType("");
-    setComments("");
-  };
-
-  // -------------------------------------------------------
-  // CSV EXPORT
-  // -------------------------------------------------------
-
-  const handleExport = () => {
-    if (!orders.length) {
-      showToast("There are no purchase orders to export.");
-      return;
-    }
-
-    const rows = [
-      [
-        "Order ID",
-        "Supplier",
-        "Item",
-        "Department",
-        "Amount",
-        "Order Date",
-        "Delivery Date",
-        "Status",
-      ],
-
-      ...orders.map((item) => [
-        item.id,
-        item.supplier,
-        item.title,
-        item.department,
-        item.amount,
-        item.date,
-        item.delivery,
-        item.status,
-      ]),
-    ];
-
-    const csv = rows
-      .map((row) =>
-        row
-          .map((value) =>
-            `"${String(value ?? "").replace(/"/g, '""')}"`
-          )
-          .join(",")
-      )
-      .join("\n");
-
-    const blob = new Blob(["\uFEFF" + csv], {
-      type: "text/csv;charset=utf-8;",
-    });
-
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-
-    link.href = url;
-    link.download = "etdox-procurement-orders.csv";
-
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-
-    URL.revokeObjectURL(url);
-
-    showToast("Purchase orders exported.");
-  };
-
-  // -------------------------------------------------------
-  // LOGOUT
-  // -------------------------------------------------------
-
-  const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("accessToken");
-    localStorage.removeItem("authToken");
-    localStorage.removeItem("user");
-
-    window.location.href = "/login";
-  };
-
-  // -------------------------------------------------------
-  // NAVIGATION
-  // -------------------------------------------------------
-
-  const navigation = [
-    {
-      label: "WORKSPACE",
-      items: [
-        {
-          name: "Overview",
-          icon: LayoutDashboard,
-        },
-        {
-          name: "Approvals",
-          icon: ClipboardList,
-          count: pendingCount,
-        },
-        {
-          name: "Purchase Orders",
-          icon: ShoppingCart,
-        },
-        {
-          name: "Suppliers",
-          icon: Truck,
-        },
-      ],
-    },
-    {
-      label: "MANAGEMENT",
-      items: [
-        {
-          name: "Budgets",
-          icon: Wallet,
-        },
-        {
-          name: "Invoices",
-          icon: FileCheck,
-        },
-        {
-          name: "Analytics",
-          icon: BarChart3,
-        },
-      ],
-    },
-  ];
-
-  const pageDescriptions = {
-    Overview:
-      "Monitor procurement operations across your organization.",
-
-    Approvals:
-      "Review and manage purchase requests awaiting your decision.",
-
-    "Purchase Orders":
-      "Track purchase orders and supplier deliveries.",
-
-    Suppliers:
-      "Manage supplier relationships and performance.",
-
-    Budgets:
-      "Monitor departmental budgets and spending.",
-
-    Invoices:
-      "Review invoices and procurement payment progress.",
-
-    Analytics:
-      "Analyze purchasing activity and procurement performance.",
-  };
-
-  const renderStatus = (status) => (
-    <span
-      className={`pm-status pm-status-${getStatusClass(status)}`}
-    >
-      <span className="pm-status-dot" />
-      {status || "Unknown"}
-    </span>
-  );
-
-  const renderLoading = () => (
-    <section className="pm-panel">
-      <div className="pm-placeholder">
-        <RefreshCw size={30} />
-        <h3>Loading procurement data...</h3>
-        <p>Connecting to the ETDOX backend.</p>
-      </div>
-    </section>
-  );
-
-  const renderErrors = () => {
-    if (!pageErrors.length) return null;
-
-    return (
-      <section
-        className="pm-panel"
-        style={{ marginBottom: 18 }}
-      >
-        <div className="pm-panel-header">
-          <div>
-            <h3>Some data could not be loaded</h3>
-            <p>
-              Check the permissions and API response for
-              these sections.
-            </p>
-          </div>
-
-          <button
-            className="pm-outline-button"
-            onClick={() => fetchAllData(true)}
-            disabled={refreshing}
-          >
-            <RefreshCw size={14} />
-            Retry
-          </button>
-        </div>
-
-        {pageErrors.map((error) => (
-          <div
-            key={error.name}
-            style={{
-              padding: "9px 18px",
-              color: "#b45309",
-              fontSize: 13,
-            }}
-          >
-            <strong>{error.name}:</strong>{" "}
-            {error.message}
-          </div>
-        ))}
-      </section>
-    );
-  };
-
-  // -------------------------------------------------------
-  // OVERVIEW
-  // -------------------------------------------------------
-
-  const renderOverview = () => (
-    <>
-      <div className="pm-welcome">
-        <div>
-          <span className="pm-eyebrow">
-            PROCUREMENT MANAGEMENT
-          </span>
-
-          <h2>Good evening, Procurement Manager</h2>
-
-          <p>
-            Here is what's happening with your procurement
-            operations today.
-          </p>
-        </div>
-
-        <div className="pm-welcome-actions">
-          <span className="pm-date">
-            <CalendarDays size={15} />
-
-            {new Date().toLocaleDateString("en-IN", {
-              day: "2-digit",
-              month: "long",
-              year: "numeric",
-            })}
-          </span>
-
-          <button
-            className="pm-primary-button"
-            onClick={() => setActivePage("Approvals")}
-          >
-            <ClipboardList size={15} />
-            Review Approvals
-          </button>
-        </div>
-      </div>
-
-      <div className="pm-stats-grid">
-        <div className="pm-stat-card">
-          <div className="pm-stat-top">
-            <div className="pm-stat-icon blue">
-              <ClipboardList size={20} />
-            </div>
-
-            <span className="pm-stat-change positive">
-              <TrendingUp size={13} />
-              Live
-            </span>
-          </div>
-
-          <h3>{totalRequests}</h3>
-
-          <p className="pm-stat-title">
-            Total Purchase Requests
-          </p>
-
-          <span className="pm-stat-description">
-            Retrieved from backend
-          </span>
-        </div>
-
-        <div className="pm-stat-card">
-          <div className="pm-stat-top">
-            <div className="pm-stat-icon orange">
-              <Clock3 size={20} />
-            </div>
-
-            <span className="pm-stat-change negative">
-              <AlertCircle size={13} />
-              Attention
-            </span>
-          </div>
-
-          <h3>{pendingCount}</h3>
-
-          <p className="pm-stat-title">
-            Pending Approvals
-          </p>
-
-          <span className="pm-stat-description">
-            Requests requiring attention
-          </span>
-        </div>
-
-        <div className="pm-stat-card">
-          <div className="pm-stat-top">
-            <div className="pm-stat-icon purple">
-              <ShoppingCart size={20} />
-            </div>
-
-            <span className="pm-stat-change positive">
-              <TrendingUp size={13} />
-              Live
-            </span>
-          </div>
-
-          <h3>{activeOrders}</h3>
-
-          <p className="pm-stat-title">
-            Active Purchase Orders
-          </p>
-
-          <span className="pm-stat-description">
-            Across available records
-          </span>
-        </div>
-
-        <div className="pm-stat-card">
-          <div className="pm-stat-top">
-            <div className="pm-stat-icon green">
-              <IndianRupee size={20} />
-            </div>
-
-            <span className="pm-stat-change positive">
-              <TrendingUp size={13} />
-              Live
-            </span>
-          </div>
-
-          <h3>{formatCurrency(totalSpend)}</h3>
-
-          <p className="pm-stat-title">
-            Total Procurement Spend
-          </p>
-
-          <span className="pm-stat-description">
-            Analytics or order total
-          </span>
-        </div>
-      </div>
-
-      <div className="pm-overview-grid">
-        <section className="pm-panel pm-spend-panel">
-          <div className="pm-panel-header">
-            <div>
-              <h3>Procurement Spend Overview</h3>
-              <p>Live procurement spending data</p>
-            </div>
-
-            <button
-              className="pm-icon-button"
-              onClick={() => fetchAllData(true)}
-              aria-label="Refresh spend data"
-              disabled={refreshing}
-            >
-              <RefreshCw size={16} />
-            </button>
-          </div>
-
-          <div className="pm-spend-summary">
-            <div>
-              <span>Total spend</span>
-              <h2>{formatCurrency(totalSpend)}</h2>
-            </div>
-
-            <span className="pm-growth">
-              <ArrowUpRight size={14} />
-              Live
-            </span>
-          </div>
-
-          <div className="pm-chart">
-            {(() => {
-              const trends = Array.isArray(
-                analytics?.trends
-              )
-                ? analytics.trends
-                : Array.isArray(analytics?.monthlySpend)
-                  ? analytics.monthlySpend
-                  : [];
-
-              const values = trends.map((item) =>
-                toNumber(
-                  firstValue(
-                    item,
-                    [
-                      "amount",
-                      "spend",
-                      "total",
-                      "value",
-                    ],
-                    0
-                  )
-                )
-              );
-
-              const max = Math.max(...values, 1);
-
-              const months = [
-                "Jan",
-                "Feb",
-                "Mar",
-                "Apr",
-                "May",
-                "Jun",
-                "Jul",
-                "Aug",
-                "Sep",
-                "Oct",
-                "Nov",
-                "Dec",
-              ];
-
-              return values.length ? (
-                values.slice(0, 12).map((value, index) => (
-                  <div
-                    className="pm-chart-column"
-                    key={index}
-                  >
-                    <div
-                      className="pm-chart-bar"
-                      style={{
-                        height: `${Math.max(
-                          5,
-                          (value / max) * 100
-                        )}%`,
-                      }}
-                      title={formatCurrency(value)}
-                    />
-
-                    <span>
-                      {firstValue(
-                        trends[index],
-                        ["month", "label", "period"],
-                        months[index]
-                      )}
-                    </span>
-                  </div>
-                ))
-              ) : (
-                <div
-                  style={{
-                    padding: 20,
-                    color: "#64748b",
-                    fontSize: 13,
-                  }}
-                >
-                  No monthly spend trend data returned
-                  by the analytics API.
-                </div>
-              );
-            })()}
-          </div>
-        </section>
-
-        <section className="pm-panel pm-activity-panel">
-          <div className="pm-panel-header">
-            <div>
-              <h3>Recent Procurement Data</h3>
-              <p>Latest available records</p>
-            </div>
-
-            <button
-              className="pm-icon-button"
-              onClick={() => fetchAllData(true)}
-              aria-label="Refresh recent data"
-              disabled={refreshing}
-            >
-              <RefreshCw size={16} />
-            </button>
-          </div>
-
-          <div className="pm-activity-list">
-            {[
-              ...approvals.slice(0, 2).map((item) => ({
-                icon: ClipboardList,
-                color: "blue",
-                title: `Purchase request ${item.status.toLowerCase()}`,
-                description: `${item.id} · ${item.supplier}`,
-                time: item.date,
-              })),
-
-              ...orders.slice(0, 2).map((item) => ({
-                icon: ShoppingCart,
-                color: "purple",
-                title: `Purchase order ${item.status.toLowerCase()}`,
-                description: `${item.id} · ${item.supplier}`,
-                time: item.date,
-              })),
-            ]
-              .slice(0, 4)
-              .map((activity, index) => {
-                const Icon = activity.icon;
-
-                return (
-                  <div
-                    className="pm-activity-item"
-                    key={index}
-                  >
-                    <div
-                      className={`pm-activity-icon ${activity.color}`}
-                    >
-                      <Icon size={16} />
-                    </div>
-
-                    <div>
-                      <strong>{activity.title}</strong>
-                      <p>{activity.description}</p>
-                      <span>{activity.time}</span>
-                    </div>
-                  </div>
-                );
-              })}
-
-            {!approvals.length && !orders.length && (
-              <p style={{ padding: 16 }}>
-                No recent records available.
-              </p>
-            )}
-          </div>
-        </section>
-      </div>
-
-      <section className="pm-panel">
-        <div className="pm-panel-header">
-          <div>
-            <h3>Pending Approval Requests</h3>
-            <p>
-              Purchase requests that need your attention
-            </p>
-          </div>
-
-          <button
-            className="pm-text-button"
-            onClick={() => setActivePage("Approvals")}
-          >
-            View all <ChevronRight size={14} />
-          </button>
-        </div>
-
-        <div className="pm-table-wrap">
-          <table className="pm-table">
-            <thead>
-              <tr>
-                <th>REQUEST ID</th>
-                <th>REQUEST DETAILS</th>
-                <th>REQUESTER</th>
-                <th>DEPARTMENT</th>
-                <th>AMOUNT</th>
-                <th>PRIORITY</th>
-                <th>STATUS</th>
-                <th>ACTION</th>
-              </tr>
-            </thead>
-
-            <tbody>
-              {approvals
-                .filter((item) =>
-                  ["Pending", "Under Review"].includes(
-                    item.status
-                  )
-                )
-                .slice(0, 5)
-                .map((item) => (
-                  <tr key={item.apiId || item.id}>
-                    <td className="pm-id">{item.id}</td>
-
-                    <td>
-                      <strong className="pm-cell-title">
-                        {item.title}
-                      </strong>
-
-                      <span className="pm-cell-subtitle">
-                        {item.supplier}
-                      </span>
-                    </td>
-
-                    <td>{item.requester}</td>
-                    <td>{item.department}</td>
-
-                    <td className="pm-amount">
-                      {formatCurrency(item.amount)}
-                    </td>
-
-                    <td>
-                      <span
-                        className={`pm-priority pm-priority-${item.priority.toLowerCase()}`}
-                      >
-                        {item.priority}
-                      </span>
-                    </td>
-
-                    <td>{renderStatus(item.status)}</td>
-
-                    <td>
-                      <button
-                        className="pm-icon-button"
-                        onClick={() =>
-                          openDetails(item, "approval")
-                        }
-                        aria-label={`View ${item.id}`}
-                      >
-                        <Eye size={16} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-
-              {!approvals.length && (
-                <tr>
-                  <td className="pm-empty" colSpan="8">
-                    No approval records returned by the
-                    backend.
-                  </td>
-                </tr>
-              )}
-
-              {approvals.length > 0 && pendingCount === 0 && (
-                <tr>
-                  <td className="pm-empty" colSpan="8">
-                    No pending approval requests.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </>
-  );
-
-  // -------------------------------------------------------
-  // APPROVALS
-  // -------------------------------------------------------
-
-  const renderApprovals = () => (
-    <section className="pm-panel">
-      <div className="pm-panel-header">
-        <div>
-          <h3>Approval Management</h3>
-          <p>
-            Review purchase requests and make approval
-            decisions.
-          </p>
-        </div>
-
-        <span className="pm-count">
-          {pendingCount} pending
-        </span>
-      </div>
-
-      <div className="pm-toolbar">
-        <div className="pm-search pm-table-search">
-          <Search size={15} />
-
-          <input
-            value={search}
-            onChange={(event) =>
-              setSearch(event.target.value)
-            }
-            placeholder="Search requests, suppliers or departments..."
-          />
-        </div>
-
-        <div className="pm-toolbar-actions">
-          <select
-            className="pm-filter"
-            value={approvalFilter}
-            onChange={(event) =>
-              setApprovalFilter(event.target.value)
-            }
-          >
-            <option value="All">All statuses</option>
-            <option value="Pending">Pending</option>
-            <option value="Under Review">Under Review</option>
-            <option value="Approved">Approved</option>
-            <option value="Rejected">Rejected</option>
-          </select>
-
-          <button
-            className="pm-outline-button"
-            onClick={() => {
-              setSearch("");
-              setApprovalFilter("All");
-            }}
-          >
-            <Filter size={14} />
-            Clear filters
-          </button>
-        </div>
-      </div>
-
-      <div className="pm-table-wrap">
-        <table className="pm-table">
-          <thead>
-            <tr>
-              <th>REQUEST ID</th>
-              <th>REQUEST DETAILS</th>
-              <th>REQUESTER</th>
-              <th>DEPARTMENT</th>
-              <th>AMOUNT</th>
-              <th>DATE</th>
-              <th>PRIORITY</th>
-              <th>STATUS</th>
-              <th>ACTION</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            {filteredApprovals.length ? (
-              filteredApprovals.map((item) => (
-                <tr key={item.apiId || item.id}>
-                  <td className="pm-id">{item.id}</td>
-
-                  <td>
-                    <strong className="pm-cell-title">
-                      {item.title}
-                    </strong>
-
-                    <span className="pm-cell-subtitle">
-                      {item.supplier}
-                    </span>
-                  </td>
-
-                  <td>{item.requester}</td>
-                  <td>{item.department}</td>
-
-                  <td className="pm-amount">
-                    {formatCurrency(item.amount)}
-                  </td>
-
-                  <td>{item.date}</td>
-
-                  <td>
-                    <span
-                      className={`pm-priority pm-priority-${item.priority.toLowerCase()}`}
-                    >
-                      {item.priority}
-                    </span>
-                  </td>
-
-                  <td>{renderStatus(item.status)}</td>
-
-                  <td>
-                    <button
-                      className="pm-icon-button"
-                      onClick={() =>
-                        openDetails(item, "approval")
-                      }
-                      aria-label="View request"
-                    >
-                      <Eye size={16} />
-                    </button>
-                  </td>
-                </tr>
-              ))
-            ) : (
-              <tr>
-                <td className="pm-empty" colSpan="9">
-                  No purchase requests found.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  );
-
-  // -------------------------------------------------------
-  // PURCHASE ORDERS
-  // -------------------------------------------------------
-
-  const renderOrders = () => (
-    <section className="pm-panel">
-      <div className="pm-panel-header">
-        <div>
-          <h3>Purchase Order Management</h3>
-          <p>
-            Monitor order progress and supplier deliveries.
-          </p>
-        </div>
-
-        <button
-          className="pm-outline-button"
-          onClick={handleExport}
-        >
-          <Download size={14} />
-          Export CSV
-        </button>
-      </div>
-
-      <div className="pm-toolbar">
-        <div className="pm-search pm-table-search">
-          <Search size={15} />
-
-          <input
-            value={search}
-            onChange={(event) =>
-              setSearch(event.target.value)
-            }
-            placeholder="Search purchase orders..."
-          />
-        </div>
-
-        <div className="pm-toolbar-actions">
-          <select
-            className="pm-filter"
-            value={orderFilter}
-            onChange={(event) =>
-              setOrderFilter(event.target.value)
-            }
-          >
-            <option value="All">All statuses</option>
-            <option value="Draft">Draft</option>
-            <option value="Pending">Pending</option>
-            <option value="Approved">Approved</option>
-            <option value="Issued">Issued</option>
-            <option value="Acknowledged">Acknowledged</option>
-            <option value="In Transit">In Transit</option>
-            <option value="Delivered">Delivered</option>
-          </select>
-        </div>
-      </div>
-
-      <div className="pm-table-wrap">
-        <table className="pm-table">
-          <thead>
-            <tr>
-              <th>ORDER ID</th>
-              <th>ITEM</th>
-              <th>SUPPLIER</th>
-              <th>DEPARTMENT</th>
-              <th>AMOUNT</th>
-              <th>ORDER DATE</th>
-              <th>EXPECTED DELIVERY</th>
-              <th>STATUS</th>
-              <th>ACTION</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            {filteredOrders.length ? (
-              filteredOrders.map((item) => (
-                <tr key={item.apiId || item.id}>
-                  <td className="pm-id">{item.id}</td>
-                  <td>{item.title}</td>
-                  <td>{item.supplier}</td>
-                  <td>{item.department}</td>
-
-                  <td className="pm-amount">
-                    {formatCurrency(item.amount)}
-                  </td>
-
-                  <td>{item.date}</td>
-                  <td>{item.delivery}</td>
-                  <td>{renderStatus(item.status)}</td>
-
-                  <td>
-                    <button
-                      className="pm-icon-button"
-                      onClick={() =>
-                        openDetails(item, "order")
-                      }
-                      aria-label="View order"
-                    >
-                      <Eye size={16} />
-                    </button>
-                  </td>
-                </tr>
-              ))
-            ) : (
-              <tr>
-                <td className="pm-empty" colSpan="9">
-                  No purchase orders found.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  );
-
-  // -------------------------------------------------------
-  // SUPPLIERS
-  // -------------------------------------------------------
-
-  const renderSuppliers = () => (
-    <section className="pm-panel">
-      <div className="pm-panel-header">
-        <div>
-          <h3>Supplier Management</h3>
-          <p>
-            Review supplier information and performance.
-          </p>
-        </div>
-
-        <span className="pm-count">
-          {suppliers.length} suppliers
-        </span>
-      </div>
-
-      <div className="pm-toolbar">
-        <div className="pm-search pm-table-search">
-          <Search size={15} />
-
-          <input
-            value={search}
-            onChange={(event) =>
-              setSearch(event.target.value)
-            }
-            placeholder="Search suppliers..."
-          />
-        </div>
-      </div>
-
-      <div className="pm-table-wrap">
-        <table className="pm-table">
-          <thead>
-            <tr>
-              <th>SUPPLIER</th>
-              <th>CATEGORY</th>
-              <th>TOTAL ORDERS</th>
-              <th>TOTAL SPEND</th>
-              <th>RATING</th>
-              <th>STATUS</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            {suppliers
-              .filter((supplier) =>
-                `${supplier.name} ${supplier.category}`
-                  .toLowerCase()
-                  .includes(search.toLowerCase())
-              )
-              .map((supplier) => (
-                <tr
-                  key={supplier.apiId || supplier.name}
-                >
-                  <td>
-                    <div className="pm-supplier-name">
-                      <span className="pm-supplier-avatar">
-                        {supplier.name.charAt(0)}
-                      </span>
-
-                      <strong>{supplier.name}</strong>
-                    </div>
-                  </td>
-
-                  <td>{supplier.category}</td>
-                  <td>{supplier.orders}</td>
-
-                  <td className="pm-amount">
-                    {formatCurrency(supplier.spend)}
-                  </td>
-
-                  <td>
-                    <span className="pm-rating">
-                      {supplier.rating !== null
-                        ? `★ ${supplier.rating}`
-                        : "—"}
-                    </span>
-                  </td>
-
-                  <td>{renderStatus(supplier.status)}</td>
-                </tr>
-              ))}
-
-            {!suppliers.length && (
-              <tr>
-                <td className="pm-empty" colSpan="6">
-                  No suppliers found.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  );
-
-  // -------------------------------------------------------
-  // BUDGETS
-  // -------------------------------------------------------
-
-  const renderBudgets = () => (
-    <>
-      <div
-        className="pm-panel"
-        style={{ marginBottom: 18 }}
-      >
-        <div className="pm-panel-header">
-          <div>
-            <h3>Budget Summary</h3>
-            <p>
-              Live allocated and spent amounts from the
-              budgets API.
-            </p>
-          </div>
-
-          <span className="pm-count">
-            {budgets.length} budgets
-          </span>
-        </div>
-
-        <div className="pm-invoice-summary">
-          <div>
-            <span>Total allocated</span>
-            <strong>
-              {formatCurrency(totalAllocated)}
-            </strong>
-          </div>
-
-          <div>
-            <span>Total spent</span>
-            <strong>
-              {formatCurrency(totalBudgetSpent)}
-            </strong>
-          </div>
-
-          <div>
-            <span>Remaining</span>
-            <strong>
-              {formatCurrency(
-                totalAllocated - totalBudgetSpent
-              )}
-            </strong>
-          </div>
-
-          <div>
-            <span>Utilization</span>
-            <strong>
-              {totalAllocated
-                ? `${Math.round(
-                    (totalBudgetSpent / totalAllocated) *
-                      100
-                  )}%`
-                : "—"}
-            </strong>
-          </div>
-        </div>
-      </div>
-
-      <div className="pm-budget-grid">
-        {budgets.map((budget, index) => {
-          const percentage = budget.allocated
-            ? Math.min(
-                100,
-                Math.round(
-                  (budget.spent / budget.allocated) * 100
-                )
-              )
-            : 0;
-
-          const colors = [
-            "blue",
-            "purple",
-            "orange",
-            "green",
-          ];
-
-          const color = colors[index % colors.length];
-
-          return (
-            <section
-              className="pm-panel pm-budget-card"
-              key={
-                budget.apiId ||
-                `${budget.name}-${index}`
-              }
-            >
-              <div className="pm-budget-heading">
-                <div
-                  className={`pm-budget-icon ${color}`}
-                >
-                  <Wallet size={19} />
-                </div>
-
-                <span className="pm-budget-percent">
-                  {percentage}% used
-                </span>
-              </div>
-
-              <h3>{budget.name}</h3>
-
-              <p>
-                {budget.department} · {budget.status}
-              </p>
-
-              <div className="pm-budget-values">
-                <strong>
-                  {formatCurrency(
-                    budget.spent,
-                    budget.currency
-                  )}
-                </strong>
-
-                <span>
-                  of{" "}
-                  {formatCurrency(
-                    budget.allocated,
-                    budget.currency
-                  )}
-                </span>
-              </div>
-
-              <div className="pm-progress-track">
-                <div
-                  className={`pm-progress-fill ${color}`}
-                  style={{
-                    width: `${percentage}%`,
-                  }}
-                />
-              </div>
-
-              <span className="pm-budget-remaining">
-                {formatCurrency(
-                  budget.allocated - budget.spent,
-                  budget.currency
-                )}{" "}
-                remaining
-              </span>
-            </section>
-          );
-        })}
-      </div>
-
-      {!budgets.length && (
-        <section className="pm-panel">
-          <div className="pm-placeholder">
-            <Wallet size={32} />
-            <h3>No budgets available</h3>
-            <p>
-              The budgets API returned no records for
-              your account.
-            </p>
-          </div>
-        </section>
-      )}
-    </>
-  );
-
-  // -------------------------------------------------------
-  // INVOICES
-  // -------------------------------------------------------
-
-  const renderInvoices = () => (
-    <section className="pm-panel">
-      <div className="pm-panel-header">
-        <div>
-          <h3>Invoice Overview</h3>
-          <p>
-            Live invoice processing and payment progress.
-          </p>
-        </div>
-
-        <span className="pm-count">
-          {invoices.length} invoices
-        </span>
-      </div>
-
-      <div className="pm-invoice-summary">
-        <div>
-          <span>Total invoices</span>
-          <strong>{invoices.length}</strong>
-        </div>
-
-        <div>
-          <span>Awaiting review</span>
-          <strong>{invoicePending}</strong>
-        </div>
-
-        <div>
-          <span>Matched / paid</span>
-          <strong>{invoiceMatched}</strong>
-        </div>
-
-        <div>
-          <span>Exceptions</span>
-          <strong>{invoiceExceptions}</strong>
-        </div>
-      </div>
-
-      <div className="pm-table-wrap">
-        <table className="pm-table">
-          <thead>
-            <tr>
-              <th>INVOICE ID</th>
-              <th>SUPPLIER</th>
-              <th>INVOICE DATE</th>
-              <th>DUE DATE</th>
-              <th>AMOUNT</th>
-              <th>STATUS</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            {invoices.length ? (
-              invoices.map((invoice) => (
-                <tr
-                  key={invoice.apiId || invoice.id}
-                >
-                  <td className="pm-id">
-                    {invoice.id}
-                  </td>
-
-                  <td>{invoice.supplier}</td>
-                  <td>{invoice.date}</td>
-                  <td>{invoice.dueDate}</td>
-
-                  <td className="pm-amount">
-                    {formatCurrency(invoice.amount)}
-                  </td>
-
-                  <td>{renderStatus(invoice.status)}</td>
-                </tr>
-              ))
-            ) : (
-              <tr>
-                <td className="pm-empty" colSpan="6">
-                  No invoices returned by the backend.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  );
-
-  // -------------------------------------------------------
-  // ANALYTICS
-  // -------------------------------------------------------
-
-  const renderAnalytics = () => {
-    const purchaseAnalytics =
-      analytics?.purchaseRequests || {};
-
-    const invoiceAnalytics =
-      analytics?.invoices || {};
-
-    const budgetAnalytics =
-      analytics?.budgetSummary || {};
-
-    const analyticsSpend = toNumber(
-      firstValue(
-        analytics,
-        [
-          "totalSpend",
-          "totalProcurementSpend",
-          "total_spend",
-        ],
-        totalSpend
-      )
-    );
-
-    const analyticsRequests = toNumber(
-      firstValue(
-        purchaseAnalytics,
-        ["total", "totalRequests", "count"],
-        totalRequests
-      )
-    );
-
-    const analyticsInvoices = toNumber(
-      firstValue(
-        invoiceAnalytics,
-        ["total", "totalInvoices", "count"],
-        invoices.length
-      )
-    );
-
-    const analyticsBudget = toNumber(
-      firstValue(
-        budgetAnalytics,
-        [
-          "totalAllocated",
-          "allocatedAmount",
-          "total",
-        ],
-        totalAllocated
-      )
-    );
-
-    return (
-      <>
-        <div className="pm-stats-grid">
-          <div className="pm-stat-card">
-            <div className="pm-stat-icon blue">
-              <IndianRupee size={20} />
-            </div>
-
-            <h3>{formatCurrency(analyticsSpend)}</h3>
-
-            <p className="pm-stat-title">
-              Total Spend
-            </p>
-
-            <span className="pm-stat-description">
-              From analytics API
-            </span>
-          </div>
-
-          <div className="pm-stat-card">
-            <div className="pm-stat-icon green">
-              <ClipboardList size={20} />
-            </div>
-
-            <h3>{analyticsRequests}</h3>
-
-            <p className="pm-stat-title">
-              Purchase Requests
-            </p>
-
-            <span className="pm-stat-description">
-              Analytics summary
-            </span>
-          </div>
-
-          <div className="pm-stat-card">
-            <div className="pm-stat-icon purple">
-              <FileCheck size={20} />
-            </div>
-
-            <h3>{analyticsInvoices}</h3>
-
-            <p className="pm-stat-title">
-              Invoices
-            </p>
-
-            <span className="pm-stat-description">
-              Analytics summary
-            </span>
-          </div>
-
-          <div className="pm-stat-card">
-            <div className="pm-stat-icon orange">
-              <Wallet size={20} />
-            </div>
-
-            <h3>
-              {formatCurrency(analyticsBudget)}
-            </h3>
-
-            <p className="pm-stat-title">
-              Budget Allocation
-            </p>
-
-            <span className="pm-stat-description">
-              Analytics summary
-            </span>
-          </div>
-        </div>
-
-        <section className="pm-panel">
-          <div className="pm-panel-header">
-            <div>
-              <h3>Procurement Performance</h3>
-              <p>
-                Analytics information returned by your
-                backend.
-              </p>
-            </div>
-
-            <button
-              className="pm-outline-button"
-              onClick={() => fetchAllData(true)}
-              disabled={refreshing}
-            >
-              <RefreshCw size={14} />
-              Refresh
-            </button>
-          </div>
-
-          <div className="pm-table-wrap">
-            <table className="pm-table">
-              <thead>
-                <tr>
-                  <th>METRIC</th>
-                  <th>VALUE</th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {[
-                  [
-                    "Total spend",
-                    formatCurrency(analyticsSpend),
-                  ],
-                  [
-                    "Total purchase requests",
-                    analyticsRequests,
-                  ],
-                  [
-                    "Total invoices",
-                    analyticsInvoices,
-                  ],
-                  [
-                    "Total budget allocation",
-                    formatCurrency(analyticsBudget),
-                  ],
-                  [
-                    "Total suppliers loaded",
-                    suppliers.length,
-                  ],
-                  [
-                    "Total purchase orders loaded",
-                    orders.length,
-                  ],
-                  [
-                    "Pending approvals loaded",
-                    pendingCount,
-                  ],
-                ].map(([label, value]) => (
-                  <tr key={label}>
-                    <td>{label}</td>
-                    <td className="pm-amount">
-                      {value}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </>
-    );
-  };
-
-  // -------------------------------------------------------
-  // PAGE CONTENT
-  // -------------------------------------------------------
-
-  const renderPageContent = () => {
-    if (loading) {
-      return renderLoading();
-    }
-
-    switch (activePage) {
-      case "Overview":
-        return renderOverview();
-
-      case "Approvals":
-        return renderApprovals();
-
-      case "Purchase Orders":
-        return renderOrders();
-
-      case "Suppliers":
-        return renderSuppliers();
-
-      case "Budgets":
-        return renderBudgets();
-
-      case "Invoices":
-        return renderInvoices();
-
-      case "Analytics":
-        return renderAnalytics();
-
-      default:
-        return renderOverview();
-    }
-  };
-
-  // -------------------------------------------------------
+  // ==========================================================
   // RENDER
-  // -------------------------------------------------------
+  // ==========================================================
 
   return (
-    <div className="pm-layout">
-      {sidebarOpen && (
-        <button
-          className="pm-mobile-overlay"
-          onClick={() => setSidebarOpen(false)}
-          aria-label="Close navigation"
-        />
-      )}
+    <div className="pm-page">
+      <style>{`
+        .pm-page {
+          min-height: 100vh;
+          background: #f6f8fb;
+          color: #172033;
+          padding: 28px;
+          font-family: Inter, system-ui, -apple-system, sans-serif;
+        }
 
-      <aside
-        className={`pm-sidebar ${
-          sidebarOpen ? "open" : ""
-        }`}
-      >
-        <div className="pm-brand">
-          <div className="pm-brand-mark">
-            <Building2 size={22} />
-          </div>
+        .pm-container {
+          max-width: 1500px;
+          margin: 0 auto;
+        }
 
+        .pm-header {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 20px;
+          margin-bottom: 26px;
+          flex-wrap: wrap;
+        }
+
+        .pm-title {
+          font-size: 25px;
+          font-weight: 750;
+          margin: 0;
+          color: #14213d;
+        }
+
+        .pm-subtitle {
+          color: #758096;
+          margin: 7px 0 0;
+          font-size: 14px;
+        }
+
+        .pm-refresh {
+          border: 1px solid #dce3ed;
+          background: #fff;
+          color: #34425c;
+          padding: 10px 15px;
+          border-radius: 8px;
+          display: flex;
+          align-items: center;
+          gap: 9px;
+          cursor: pointer;
+          font-weight: 600;
+        }
+
+        .pm-refresh:hover {
+          background: #f0f4fa;
+        }
+
+        .pm-refresh:disabled {
+          opacity: .6;
+          cursor: not-allowed;
+        }
+
+        .pm-summary {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 17px;
+          margin-bottom: 25px;
+        }
+
+        .pm-stat {
+          background: #fff;
+          border: 1px solid #e6ebf2;
+          border-radius: 11px;
+          padding: 20px;
+          display: flex;
+          align-items: center;
+          gap: 15px;
+        }
+
+        .pm-stat-icon {
+          width: 45px;
+          height: 45px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          border-radius: 10px;
+          background: #edf3ff;
+          color: #315ca8;
+          flex-shrink: 0;
+        }
+
+        .pm-stat-icon.orange {
+          background: #fff4e8;
+          color: #d77b20;
+        }
+
+        .pm-stat-icon.green {
+          background: #e9f8f0;
+          color: #218653;
+        }
+
+        .pm-stat-label {
+          color: #7a8598;
+          font-size: 13px;
+          margin-bottom: 5px;
+        }
+
+        .pm-stat-value {
+          font-size: 24px;
+          font-weight: 750;
+          color: #17233c;
+        }
+
+        .pm-panel {
+          background: #fff;
+          border: 1px solid #e5eaf1;
+          border-radius: 11px;
+          overflow: hidden;
+        }
+
+        .pm-panel-header {
+          padding: 20px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 15px;
+          flex-wrap: wrap;
+          border-bottom: 1px solid #edf0f5;
+        }
+
+        .pm-panel-title {
+          font-size: 17px;
+          font-weight: 700;
+          margin: 0;
+          color: #17233c;
+        }
+
+        .pm-panel-description {
+          color: #8993a5;
+          font-size: 13px;
+          margin: 5px 0 0;
+        }
+
+        .pm-controls {
+          display: flex;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+
+        .pm-search {
+          position: relative;
+        }
+
+        .pm-search svg {
+          position: absolute;
+          left: 11px;
+          top: 50%;
+          transform: translateY(-50%);
+          color: #8993a5;
+        }
+
+        .pm-search input {
+          height: 39px;
+          width: 230px;
+          padding: 0 12px 0 36px;
+          border: 1px solid #dfe5ee;
+          border-radius: 7px;
+          outline: none;
+          font-size: 13px;
+        }
+
+        .pm-search input:focus {
+          border-color: #4778c7;
+        }
+
+        .pm-select {
+          height: 39px;
+          border: 1px solid #dfe5ee;
+          border-radius: 7px;
+          padding: 0 12px;
+          background: white;
+          color: #34425c;
+          outline: none;
+        }
+
+        .pm-table-wrap {
+          width: 100%;
+          overflow-x: auto;
+        }
+
+        .pm-table {
+          width: 100%;
+          border-collapse: collapse;
+          min-width: 850px;
+        }
+
+        .pm-table th {
+          text-align: left;
+          background: #f9fafc;
+          color: #778297;
+          font-size: 11px;
+          text-transform: uppercase;
+          letter-spacing: .5px;
+          font-weight: 700;
+          padding: 14px 18px;
+          border-bottom: 1px solid #edf0f5;
+        }
+
+        .pm-table td {
+          padding: 16px 18px;
+          border-bottom: 1px solid #f0f2f6;
+          font-size: 13px;
+          color: #47546a;
+        }
+
+        .pm-table tbody tr:hover {
+          background: #fafcff;
+        }
+
+        .pm-request-number {
+          color: #285aab;
+          font-weight: 700;
+        }
+
+        .pm-workflow {
+          font-weight: 600;
+          color: #34425c;
+        }
+
+        .pm-stage {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          background: #fff5e8;
+          color: #b66a18;
+          border-radius: 20px;
+          padding: 5px 9px;
+          font-size: 11px;
+          font-weight: 650;
+        }
+
+        .pm-status {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          background: #fff6e9;
+          color: #b97720;
+          padding: 5px 9px;
+          border-radius: 20px;
+          font-size: 11px;
+          font-weight: 650;
+        }
+
+        .pm-actions {
+          display: flex;
+          gap: 7px;
+          align-items: center;
+        }
+
+        .pm-action-btn {
+          border: 0;
+          border-radius: 6px;
+          padding: 8px 11px;
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          cursor: pointer;
+          font-size: 12px;
+          font-weight: 650;
+        }
+
+        .pm-view {
+          background: #edf3ff;
+          color: #315fae;
+        }
+
+        .pm-approve {
+          background: #e8f7ef;
+          color: #20824e;
+        }
+
+        .pm-reject {
+          background: #fff0ef;
+          color: #c04444;
+        }
+
+        .pm-action-btn:hover {
+          filter: brightness(.96);
+        }
+
+        .pm-empty, .pm-loading {
+          padding: 55px 20px;
+          text-align: center;
+          color: #8792a5;
+        }
+
+        .pm-empty svg {
+          color: #aab5c5;
+          margin-bottom: 12px;
+        }
+
+        .pm-empty h3 {
+          color: #34425c;
+          margin: 0 0 7px;
+          font-size: 16px;
+        }
+
+        .pm-empty p {
+          margin: 0;
+          font-size: 13px;
+        }
+
+        .pm-error {
+          margin: 18px;
+          padding: 13px 15px;
+          background: #fff1f0;
+          color: #b63f3f;
+          border: 1px solid #ffd8d5;
+          border-radius: 8px;
+          display: flex;
+          align-items: center;
+          gap: 9px;
+          font-size: 13px;
+        }
+
+        .pm-pagination {
+          padding: 15px 20px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 15px;
+          color: #7d889b;
+          font-size: 13px;
+        }
+
+        .pm-page-buttons {
+          display: flex;
+          gap: 8px;
+        }
+
+        .pm-page-buttons button {
+          border: 1px solid #dfe5ee;
+          border-radius: 6px;
+          background: white;
+          padding: 7px 10px;
+          color: #34425c;
+          cursor: pointer;
+        }
+
+        .pm-page-buttons button:disabled {
+          opacity: .4;
+          cursor: not-allowed;
+        }
+
+        .pm-overlay {
+          position: fixed;
+          inset: 0;
+          background: rgba(16, 27, 46, .48);
+          z-index: 1000;
+          display: flex;
+          justify-content: center;
+          align-items: center;
+          padding: 20px;
+        }
+
+        .pm-modal {
+          width: 100%;
+          max-width: 550px;
+          max-height: 90vh;
+          overflow-y: auto;
+          background: white;
+          border-radius: 12px;
+          box-shadow: 0 20px 60px rgba(0,0,0,.18);
+        }
+
+        .pm-modal-header {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          padding: 20px;
+          border-bottom: 1px solid #edf0f5;
+        }
+
+        .pm-modal-header h3 {
+          margin: 0;
+          font-size: 18px;
+          color: #17233c;
+        }
+
+        .pm-close {
+          border: 0;
+          background: transparent;
+          color: #7e899b;
+          cursor: pointer;
+        }
+
+        .pm-modal-body {
+          padding: 20px;
+        }
+
+        .pm-detail-grid {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 15px;
+          margin-bottom: 20px;
+        }
+
+        .pm-detail {
+          padding: 13px;
+          background: #f8f9fc;
+          border-radius: 8px;
+        }
+
+        .pm-detail-label {
+          font-size: 11px;
+          color: #8a94a6;
+          margin-bottom: 6px;
+        }
+
+        .pm-detail-value {
+          color: #263550;
+          font-size: 13px;
+          font-weight: 650;
+          overflow-wrap: anywhere;
+        }
+
+        .pm-comment-label {
+          display: block;
+          font-size: 13px;
+          font-weight: 650;
+          color: #34425c;
+          margin-bottom: 8px;
+        }
+
+        .pm-comment {
+          width: 100%;
+          min-height: 95px;
+          resize: vertical;
+          box-sizing: border-box;
+          border: 1px solid #dfe5ee;
+          border-radius: 7px;
+          padding: 11px;
+          font-family: inherit;
+          font-size: 13px;
+          outline: none;
+        }
+
+        .pm-comment:focus {
+          border-color: #4778c7;
+        }
+
+        .pm-modal-error {
+          background: #fff1f0;
+          color: #b63f3f;
+          padding: 10px;
+          border-radius: 7px;
+          margin-top: 12px;
+          font-size: 12px;
+        }
+
+        .pm-modal-footer {
+          display: flex;
+          justify-content: flex-end;
+          gap: 10px;
+          padding: 17px 20px;
+          border-top: 1px solid #edf0f5;
+        }
+
+        .pm-cancel {
+          border: 1px solid #dfe5ee;
+          background: white;
+          color: #526077;
+          border-radius: 7px;
+          padding: 10px 15px;
+          cursor: pointer;
+        }
+
+        .pm-confirm {
+          border: 0;
+          border-radius: 7px;
+          padding: 10px 16px;
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          cursor: pointer;
+          color: white;
+          font-weight: 650;
+        }
+
+        .pm-confirm.approve {
+          background: #208653;
+        }
+
+        .pm-confirm.reject {
+          background: #c44747;
+        }
+
+        .pm-confirm:disabled {
+          opacity: .6;
+          cursor: not-allowed;
+        }
+
+        @media (max-width: 750px) {
+          .pm-page {
+            padding: 15px;
+          }
+
+          .pm-summary {
+            grid-template-columns: 1fr;
+          }
+
+          .pm-search input {
+            width: 180px;
+          }
+
+          .pm-pagination {
+            flex-direction: column;
+            align-items: flex-start;
+          }
+        }
+
+        @media (max-width: 450px) {
+          .pm-detail-grid {
+            grid-template-columns: 1fr;
+          }
+
+          .pm-controls {
+            width: 100%;
+          }
+
+          .pm-search, .pm-search input {
+            width: 100%;
+            box-sizing: border-box;
+          }
+        }
+      `}</style>
+
+      <div className="pm-container">
+
+        {/* HEADER */}
+
+        <div className="pm-header">
           <div>
-            <h2>ETDOX</h2>
-            <span>TECHNOLOGIES</span>
+            <h1 className="pm-title">
+              Procurement Manager
+            </h1>
+
+            <p className="pm-subtitle">
+              Review finance-approved requests and manage procurement approvals.
+            </p>
           </div>
 
           <button
-            className="pm-mobile-close"
-            onClick={() => setSidebarOpen(false)}
-            aria-label="Close sidebar"
+            className="pm-refresh"
+            onClick={() => loadTasks(true)}
+            disabled={refreshing || loading}
           >
-            <X size={19} />
+            <RefreshCw
+              size={16}
+              className={refreshing ? "pm-spinning" : ""}
+            />
+            Refresh
           </button>
         </div>
 
-        <div className="pm-workspace">
-          <div className="pm-workspace-icon">
-            <Building2 size={17} />
-          </div>
+        {/* SUMMARY CARDS */}
 
-          <div>
-            <strong>ETDOX Technologies</strong>
-            <span>Enterprise Workspace</span>
-          </div>
+        <div className="pm-summary">
 
-          <ChevronDown size={15} />
-        </div>
-
-        {navigation.map((group) => (
-          <div
-            className="pm-nav-group"
-            key={group.label}
-          >
-            <p className="pm-nav-label">
-              {group.label}
-            </p>
-
-            <nav className="pm-navigation">
-              {group.items.map((item) => {
-                const Icon = item.icon;
-
-                return (
-                  <button
-                    key={item.name}
-                    className={`pm-nav-item ${
-                      activePage === item.name
-                        ? "active"
-                        : ""
-                    }`}
-                    onClick={() => {
-                      setActivePage(item.name);
-                      setSearch("");
-                      setSidebarOpen(false);
-                    }}
-                  >
-                    <Icon size={18} />
-
-                    <span>{item.name}</span>
-
-                    {item.count > 0 && (
-                      <span className="pm-nav-count">
-                        {item.count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-          </div>
-        ))}
-
-        <div className="pm-sidebar-bottom">
-          <div className="pm-sidebar-help">
-            <div className="pm-help-icon">
-              <CircleHelp size={18} />
+          <div className="pm-stat">
+            <div className="pm-stat-icon">
+              <ClipboardList size={22} />
             </div>
 
-            <strong>Need assistance?</strong>
+            <div>
+              <div className="pm-stat-label">
+                Pending Approvals
+              </div>
 
-            <p>
-              Contact your platform administrator for
-              support.
-            </p>
-
-            <button
-              onClick={() =>
-                showToast(
-                  "Support contact is not configured."
-                )
-              }
-            >
-              Get support <ArrowUpRight size={13} />
-            </button>
-          </div>
-
-          <button
-            className="pm-logout"
-            onClick={handleLogout}
-          >
-            <LogOut size={17} />
-            <span>Sign Out</span>
-          </button>
-        </div>
-      </aside>
-
-      <main className="pm-main">
-        <header className="pm-topbar">
-          <div className="pm-topbar-left">
-            <button
-              className="pm-menu-button"
-              onClick={() => setSidebarOpen(true)}
-              aria-label="Open navigation"
-            >
-              <Menu size={21} />
-            </button>
-
-            <div className="pm-breadcrumb">
-              <span>Workspace</span>
-              <ChevronRight size={14} />
-              <strong>{activePage}</strong>
+              <div className="pm-stat-value">
+                {pendingCount}
+              </div>
             </div>
           </div>
 
-          <div className="pm-topbar-right">
-            <div className="pm-search pm-global-search">
-              <Search size={15} />
+          <div className="pm-stat">
+            <div className="pm-stat-icon orange">
+              <IndianRupee size={22} />
+            </div>
 
-              <input
-                value={search}
-                onChange={(event) =>
-                  setSearch(event.target.value)
-                }
-                placeholder="Search anything..."
+            <div>
+              <div className="pm-stat-label">
+                High-Value Requests
+              </div>
+
+              <div className="pm-stat-value">
+                {highValueCount}
+              </div>
+            </div>
+          </div>
+
+          <div className="pm-stat">
+            <div className="pm-stat-icon green">
+              <ShieldCheck size={22} />
+            </div>
+
+            <div>
+              <div className="pm-stat-label">
+                Current Approval Stage
+              </div>
+
+              <div className="pm-stat-value" style={{ fontSize: 17 }}>
+                Manager Review
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        {/* APPROVAL TABLE */}
+
+        <div className="pm-panel">
+
+          <div className="pm-panel-header">
+            <div>
+              <h2 className="pm-panel-title">
+                Approval Requests
+              </h2>
+
+              <p className="pm-panel-description">
+                Requests currently assigned to your account.
+              </p>
+            </div>
+
+            <div className="pm-controls">
+
+              <div className="pm-search">
+                <Search size={16} />
+
+                <input
+                  type="text"
+                  placeholder="Search requests..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+
+              <select
+                className="pm-select"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              >
+                <option value="all">All Requests</option>
+                <option value="high-value">High Value</option>
+              </select>
+
+            </div>
+          </div>
+
+          {/* ERROR */}
+
+          {error && (
+            <div className="pm-error">
+              <AlertCircle size={17} />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {/* LOADING */}
+
+          {loading ? (
+            <div className="pm-loading">
+              <LoaderCircle
+                size={28}
+                className="pm-loading-icon"
               />
 
-              <kbd>⌘ K</kbd>
+              <p>Loading approval requests...</p>
+            </div>
+          ) : filteredTasks.length === 0 ? (
+
+            <div className="pm-empty">
+              <ClipboardList size={40} />
+
+              <h3>
+                {error
+                  ? "Unable to display approvals"
+                  : "No pending approvals"}
+              </h3>
+
+              <p>
+                {search
+                  ? "No requests match your search."
+                  : "Finance-approved requests assigned to you will appear here."}
+              </p>
             </div>
 
-            <button
-              className="pm-top-icon"
-              onClick={() => {
-                setNotificationOpen(!notificationOpen);
-                setProfileOpen(false);
-              }}
-              aria-label="Notifications"
-            >
-              <Bell size={19} />
+          ) : (
 
-              {pendingCount > 0 && (
-                <span className="pm-notification-dot" />
-              )}
-            </button>
+            <div className="pm-table-wrap">
+              <table className="pm-table">
 
-            {notificationOpen && (
-              <div className="pm-dropdown pm-notification-dropdown">
-                <h4>Notifications</h4>
+                <thead>
+                  <tr>
+                    <th>Request Number</th>
+                    <th>Workflow</th>
+                    <th>Amount</th>
+                    <th>Requester ID</th>
+                    <th>Stage</th>
+                    <th>Created</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
 
-                <div className="pm-notification-item">
-                  <AlertCircle size={17} />
+                <tbody>
+                  {filteredTasks.map((task, index) => {
+                    const taskId = getTaskId(task);
 
-                  <div>
-                    <strong>
-                      {pendingCount} approval(s) pending
-                    </strong>
+                    return (
+                      <tr key={taskId || index}>
 
-                    <span>
-                      Review requests awaiting your decision.
-                    </span>
-                  </div>
-                </div>
+                        <td>
+                          <span className="pm-request-number">
+                            {getRequestNumber(task)}
+                          </span>
+                        </td>
 
-                <div className="pm-notification-item">
-                  <Package size={17} />
+                        <td>
+                          <span className="pm-workflow">
+                            {task?.workflow_name || "Procurement Workflow"}
+                          </span>
+                        </td>
 
-                  <div>
-                    <strong>
-                      {activeOrders} active purchase orders
-                    </strong>
+                        <td>
+                          <strong>
+                            {getAmount(task)}
+                          </strong>
+                        </td>
 
-                    <span>
-                      Check the purchase order section for
-                      updates.
-                    </span>
-                  </div>
-                </div>
-              </div>
-            )}
+                        <td>
+                          {task?.requester_id || "Not available"}
+                        </td>
 
-            <div className="pm-profile-wrapper">
-              <button
-                className="pm-profile-button"
-                onClick={() => {
-                  setProfileOpen(!profileOpen);
-                  setNotificationOpen(false);
-                }}
-              >
-                <div className="pm-avatar">PM</div>
+                        <td>
+                          <span className="pm-stage">
+                            <Clock size={12} />
+                            {getStageName(task)}
+                          </span>
+                        </td>
 
-                <div className="pm-profile-info">
-                  <strong>Procurement Manager</strong>
-                  <span>Procurement Team</span>
-                </div>
+                        <td>
+                          {formatDate(
+                            task?.created_at ||
+                            task?.createdAt ||
+                            task?.assigned_at
+                          )}
+                        </td>
 
-                <ChevronDown size={15} />
-              </button>
+                        <td>
+                          <div className="pm-actions">
 
-              {profileOpen && (
-                <div className="pm-dropdown pm-profile-dropdown">
-                  <button
-                    onClick={() =>
-                      showToast(
-                        "Profile page is not connected."
-                      )
-                    }
-                  >
-                    <Users size={15} />
-                    My Profile
-                  </button>
+                            <button
+                              className="pm-action-btn pm-view"
+                              title="View request"
+                              onClick={() =>
+                                openActionModal(task, "view")
+                              }
+                            >
+                              <Eye size={14} />
+                              View
+                            </button>
 
-                  <button
-                    onClick={() =>
-                      showToast(
-                        "Settings are not connected."
-                      )
-                    }
-                  >
-                    <Settings size={15} />
-                    Settings
-                  </button>
+                            <button
+                              className="pm-action-btn pm-approve"
+                              title="Approve request"
+                              onClick={() =>
+                                openActionModal(task, "approve")
+                              }
+                              disabled={!taskId}
+                            >
+                              <CheckCircle2 size={14} />
+                              Approve
+                            </button>
 
-                  <button onClick={handleLogout}>
-                    <LogOut size={15} />
-                    Sign Out
-                  </button>
-                </div>
-              )}
+                            <button
+                              className="pm-action-btn pm-reject"
+                              title="Reject request"
+                              onClick={() =>
+                                openActionModal(task, "reject")
+                              }
+                              disabled={!taskId}
+                            >
+                              <XCircle size={14} />
+                              Reject
+                            </button>
+
+                          </div>
+                        </td>
+
+                      </tr>
+                    );
+                  })}
+                </tbody>
+
+              </table>
             </div>
-          </div>
-        </header>
 
-        <div className="pm-content">
-          <div className="pm-page-heading">
-            <div>
-              <h1>{activePage}</h1>
-              <p>{pageDescriptions[activePage]}</p>
-            </div>
+          )}
 
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 12,
-              }}
-            >
-              {activePage !== "Overview" && (
-                <span className="pm-page-role">
-                  <ShieldCheck size={14} />
-                  Procurement Manager
-                </span>
-              )}
+          {/* PAGINATION */}
 
-              <button
-                className="pm-icon-button"
-                onClick={() => fetchAllData(true)}
-                disabled={refreshing}
-                aria-label="Refresh all data"
-                title="Refresh all backend data"
-              >
-                <RefreshCw
-                  size={16}
-                  className={
-                    refreshing ? "pm-spin" : ""
-                  }
-                />
-              </button>
-            </div>
-          </div>
-
-          {renderErrors()}
-          {renderPageContent()}
-
-          <footer className="pm-footer">
-            <span>
-              © 2026 ETDOX Technologies. All rights
-              reserved.
-            </span>
+          <div className="pm-pagination">
 
             <span>
-              Enterprise Procurement Platform · v1.0
+              Showing {filteredTasks.length} of {total} pending tasks
             </span>
-          </footer>
+
+            <div className="pm-page-buttons">
+
+              <button
+                disabled={page === 0 || loading}
+                onClick={() => setPage((current) => Math.max(0, current - 1))}
+              >
+                <ChevronLeft size={16} />
+              </button>
+
+              <span style={{ padding: "7px 8px" }}>
+                Page {currentPage} of {totalPages}
+              </span>
+
+              <button
+                disabled={page + 1 >= totalPages || loading}
+                onClick={() => setPage((current) => current + 1)}
+              >
+                <ChevronRight size={16} />
+              </button>
+
+            </div>
+
+          </div>
+
         </div>
-      </main>
 
-      {/* ---------------------------------------------------
-          DETAILS MODAL
-      --------------------------------------------------- */}
+        {/* WORKFLOW INFORMATION */}
 
-      {selectedItem && (
         <div
-          className="pm-modal-overlay"
-          onClick={closeModal}
+          style={{
+            marginTop: 18,
+            padding: "15px 18px",
+            background: "#edf4ff",
+            border: "1px solid #dce8fb",
+            borderRadius: 9,
+            display: "flex",
+            alignItems: "center",
+            gap: 12,
+            color: "#365b91",
+            fontSize: 13,
+          }}
         >
-          <section
-            className="pm-modal"
-            onClick={(event) => event.stopPropagation()}
-          >
+          <ArrowRight size={19} />
+
+          <span>
+            After manager approval, the backend workflow automatically
+            creates the next assigned approval task for the Procurement
+            Specialist, according to your active workflow graph.
+          </span>
+        </div>
+
+      </div>
+
+      {/* ======================================================
+          VIEW / APPROVAL MODAL
+      ====================================================== */}
+
+      {selectedTask && (
+        <div
+          className="pm-overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              closeActionModal();
+            }
+          }}
+        >
+
+          <div className="pm-modal">
+
             <div className="pm-modal-header">
-              <div>
-                <span className="pm-eyebrow">
-                  {modalType === "approval"
-                    ? "PURCHASE REQUEST"
-                    : "PURCHASE ORDER"}
-                </span>
-
-                <h2>{selectedItem.id}</h2>
-
-                <p>
-                  Review the procurement record details.
-                </p>
-              </div>
+              <h3>
+                {action === "approve"
+                  ? "Approve Request"
+                  : action === "reject"
+                    ? "Reject Request"
+                    : "Request Details"}
+              </h3>
 
               <button
-                className="pm-icon-button"
-                onClick={closeModal}
-                aria-label="Close dialog"
-                disabled={actionLoading}
+                className="pm-close"
+                onClick={closeActionModal}
+                disabled={submitting}
               >
-                <X size={19} />
+                <X size={21} />
               </button>
             </div>
 
-            <div className="pm-detail-list">
-              <div>
-                <span>Item / Description</span>
-                <strong>{selectedItem.title}</strong>
-              </div>
+            <div className="pm-modal-body">
 
-              {selectedItem.requester && (
-                <div>
-                  <span>Requester</span>
-                  <strong>
-                    {selectedItem.requester}
-                  </strong>
+              <div className="pm-detail-grid">
+
+                <div className="pm-detail">
+                  <div className="pm-detail-label">
+                    Request Number
+                  </div>
+
+                  <div className="pm-detail-value">
+                    {getRequestNumber(selectedTask)}
+                  </div>
                 </div>
-              )}
 
-              <div>
-                <span>Supplier</span>
-                <strong>{selectedItem.supplier}</strong>
-              </div>
+                <div className="pm-detail">
+                  <div className="pm-detail-label">
+                    Total Amount
+                  </div>
 
-              <div>
-                <span>Department</span>
-                <strong>
-                  {selectedItem.department}
-                </strong>
-              </div>
-
-              <div>
-                <span>Amount</span>
-                <strong>
-                  {formatCurrency(selectedItem.amount)}
-                </strong>
-              </div>
-
-              <div>
-                <span>Status</span>
-                {renderStatus(selectedItem.status)}
-              </div>
-
-              {selectedItem.priority && (
-                <div>
-                  <span>Priority</span>
-                  <strong>
-                    {selectedItem.priority}
-                  </strong>
+                  <div className="pm-detail-value">
+                    {getAmount(selectedTask)}
+                  </div>
                 </div>
-              )}
 
-              {selectedItem.delivery && (
-                <div>
-                  <span>Expected delivery</span>
-                  <strong>
-                    {selectedItem.delivery}
-                  </strong>
+                <div className="pm-detail">
+                  <div className="pm-detail-label">
+                    Workflow
+                  </div>
+
+                  <div className="pm-detail-value">
+                    {selectedTask?.workflow_name || "Procurement Workflow"}
+                  </div>
                 </div>
-              )}
 
-              {selectedItem.date && (
-                <div>
-                  <span>Date</span>
-                  <strong>{selectedItem.date}</strong>
+                <div className="pm-detail">
+                  <div className="pm-detail-label">
+                    Requester ID
+                  </div>
+
+                  <div className="pm-detail-value">
+                    {selectedTask?.requester_id || "Not available"}
+                  </div>
                 </div>
-              )}
-            </div>
 
-            {modalType === "approval" &&
-              ["Pending", "Under Review"].includes(
-                selectedItem.status
-              ) && (
-                <div style={{ marginTop: 18 }}>
-                  <label
-                    htmlFor="approval-comments"
-                    style={{
-                      display: "block",
-                      fontSize: 13,
-                      marginBottom: 7,
-                      fontWeight: 600,
-                    }}
-                  >
-                    Decision comments (optional)
+                <div className="pm-detail">
+                  <div className="pm-detail-label">
+                    Current Stage
+                  </div>
+
+                  <div className="pm-detail-value">
+                    {getStageName(selectedTask)}
+                  </div>
+                </div>
+
+                <div className="pm-detail">
+                  <div className="pm-detail-label">
+                    Request ID
+                  </div>
+
+                  <div className="pm-detail-value">
+                    {selectedTask?.resource_id || "Not available"}
+                  </div>
+                </div>
+
+              </div>
+
+              {action !== "view" && (
+                <>
+                  <label className="pm-comment-label">
+                    <MessageSquare
+                      size={14}
+                      style={{
+                        display: "inline",
+                        marginRight: 6,
+                        verticalAlign: "middle",
+                      }}
+                    />
+
+                    Manager Comments
                   </label>
 
                   <textarea
-                    id="approval-comments"
-                    className="pm-filter"
-                    value={comments}
-                    onChange={(event) =>
-                      setComments(event.target.value)
+                    className="pm-comment"
+                    placeholder={
+                      action === "approve"
+                        ? "Enter approval comments (optional)..."
+                        : "Enter the reason for rejection..."
                     }
-                    placeholder="Add comments for this approval decision..."
-                    maxLength={2000}
-                    rows={3}
-                    style={{
-                      width: "100%",
-                      resize: "vertical",
-                      padding: 10,
-                    }}
+                    value={comment}
+                    onChange={(e) => setComment(e.target.value)}
+                    maxLength={4000}
+                    disabled={submitting}
                   />
-                </div>
-              )}
 
-            <div className="pm-modal-actions">
-              {modalType === "approval" &&
-                ["Pending", "Under Review"].includes(
-                  selectedItem.status
-                ) && (
-                  <>
-                    <button
-                      className="pm-danger-button"
-                      onClick={() =>
-                        updateApproval("Rejected")
-                      }
-                      disabled={actionLoading}
-                    >
-                      <XCircle size={15} />
-
-                      {actionLoading
-                        ? "Processing..."
-                        : "Reject"}
-                    </button>
-
-                    <button
-                      className="pm-primary-button"
-                      onClick={() =>
-                        updateApproval("Approved")
-                      }
-                      disabled={actionLoading}
-                    >
-                      <Check size={15} />
-
-                      {actionLoading
-                        ? "Processing..."
-                        : "Approve Request"}
-                    </button>
-                  </>
-                )}
-
-              {modalType === "order" && (
-                <>
-                  {["Pending", "Draft"].includes(
-                    selectedItem.status
-                  ) && (
-                    <button
-                      className="pm-primary-button"
-                      onClick={() =>
-                        updateOrderStatus("approve")
-                      }
-                      disabled={actionLoading}
-                    >
-                      <Check size={15} />
-                      Approve Order
-                    </button>
-                  )}
-
-                  {selectedItem.status === "Approved" && (
-                    <button
-                      className="pm-primary-button"
-                      onClick={() =>
-                        updateOrderStatus("issue")
-                      }
-                      disabled={actionLoading}
-                    >
-                      <Check size={15} />
-                      Issue Order
-                    </button>
-                  )}
-
-                  {selectedItem.status === "Issued" && (
-                    <button
-                      className="pm-primary-button"
-                      onClick={() =>
-                        updateOrderStatus("acknowledge")
-                      }
-                      disabled={actionLoading}
-                    >
-                      <Check size={15} />
-                      Acknowledge Order
-                    </button>
-                  )}
+                  <div
+                    style={{
+                      textAlign: "right",
+                      color: "#929bad",
+                      fontSize: 11,
+                      marginTop: 5,
+                    }}
+                  >
+                    {comment.length}/4000 characters
+                  </div>
                 </>
               )}
 
-              <button
-                className="pm-outline-button"
-                onClick={closeModal}
-                disabled={actionLoading}
-              >
-                Close
-              </button>
+              {action === "view" && (
+                <div className="pm-detail">
+                  <div className="pm-detail-label">
+                    Approval Status
+                  </div>
+
+                  <div className="pm-detail-value">
+                    Pending Manager Review
+                  </div>
+                </div>
+              )}
+
+              {actionError && (
+                <div className="pm-modal-error">
+                  {actionError}
+                </div>
+              )}
+
             </div>
-          </section>
+
+            <div className="pm-modal-footer">
+
+              <button
+                className="pm-cancel"
+                onClick={closeActionModal}
+                disabled={submitting}
+              >
+                {action === "view" ? "Close" : "Cancel"}
+              </button>
+
+              {action !== "view" && (
+                <button
+                  className={`pm-confirm ${
+                    action === "approve" ? "approve" : "reject"
+                  }`}
+                  onClick={submitAction}
+                  disabled={submitting}
+                >
+                  {submitting ? (
+                    <>
+                      <LoaderCircle size={15} />
+                      Processing...
+                    </>
+                  ) : action === "approve" ? (
+                    <>
+                      <CheckCircle2 size={15} />
+                      Confirm Approval
+                    </>
+                  ) : (
+                    <>
+                      <XCircle size={15} />
+                      Confirm Rejection
+                    </>
+                  )}
+                </button>
+              )}
+
+            </div>
+
+          </div>
+
         </div>
       )}
 
-      {toast && (
-        <div className="pm-toast">
-          <CheckCircle2 size={17} />
-          {toast}
-        </div>
-      )}
     </div>
   );
 }
-
-export default ProcurementManagerPage;

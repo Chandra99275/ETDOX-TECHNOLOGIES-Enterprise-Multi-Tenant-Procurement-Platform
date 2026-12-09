@@ -1,5 +1,4 @@
-
-import React from "react";
+import React, { useMemo } from "react";
 import {
   BrowserRouter,
   Navigate,
@@ -24,27 +23,59 @@ import SupplierPage from "./pages/SupplierPage";
 import AuditorPage from "./pages/AuditorPage";
 
 // ============================================================
-// AUTH HELPERS
+// AUTH STORAGE HELPERS
 // ============================================================
 
 const getToken = () =>
   localStorage.getItem("accessToken") ||
   localStorage.getItem("token") ||
-  localStorage.getItem("authToken");
+  localStorage.getItem("authToken") ||
+  "";
 
-const getUser = () => {
+const readStoredObject = (key) => {
   try {
-    const storedUser = JSON.parse(
-      localStorage.getItem("user") || "{}"
+    const value = localStorage.getItem(key);
+    if (!value) return null;
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+};
+
+const getStoredUser = () => {
+  const candidates = [
+    readStoredObject("user"),
+    readStoredObject("currentUser"),
+    readStoredObject("authUser"),
+    readStoredObject("profile"),
+  ];
+
+  for (const candidate of candidates) {
+    if (candidate && typeof candidate === "object") return candidate;
+  }
+
+  return {};
+};
+
+// ============================================================
+// JWT FALLBACK
+// Used only to recover role information on a browser refresh
+// when the app has stored the token but not the user object.
+// ============================================================
+
+const getTokenPayload = () => {
+  try {
+    const token = getToken();
+    const parts = token.split(".");
+    if (parts.length !== 3) return {};
+
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(
+      base64.length + ((4 - (base64.length % 4)) % 4),
+      "="
     );
 
-    return (
-      storedUser?.user ||
-      storedUser?.data?.user ||
-      storedUser?.data ||
-      storedUser ||
-      {}
-    );
+    return JSON.parse(atob(padded));
   } catch {
     return {};
   }
@@ -54,60 +85,116 @@ const getUser = () => {
 // ROLE NORMALIZATION
 // ============================================================
 
-const normalizeRole = (role) => {
-  if (!role) return "";
+const normalizeRole = (value) => {
+  if (!value) return "";
 
-  if (typeof role === "object") {
-    role =
-      role.name ||
-      role.slug ||
-      role.code ||
-      role.role ||
+  if (typeof value === "object") {
+    value =
+      value.name ||
+      value.slug ||
+      value.code ||
+      value.role ||
+      value.role_name ||
+      value.roleName ||
+      value.key ||
       "";
   }
 
-  return String(role)
+  return String(value)
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, "_");
 };
 
+const addRoleValue = (value, output) => {
+  if (!value) return;
+
+  if (Array.isArray(value)) {
+    value.forEach((item) => addRoleValue(item, output));
+    return;
+  }
+
+  if (typeof value === "object") {
+    const normalized = normalizeRole(value);
+    if (normalized) output.add(normalized);
+
+    // Common nested role structures returned by auth APIs.
+    [
+      "name",
+      "slug",
+      "code",
+      "role",
+      "role_name",
+      "roleName",
+      "key",
+    ].forEach((key) => {
+      if (value[key] && typeof value[key] !== "object") {
+        addRoleValue(value[key], output);
+      }
+    });
+    return;
+  }
+
+  const normalized = normalizeRole(value);
+  if (normalized) output.add(normalized);
+};
+
 // ============================================================
 // GET USER ROLES
+// Supports common API response shapes and JWT role claims.
 // ============================================================
 
 const getUserRoles = () => {
-  const user = getUser();
+  const user = getStoredUser();
+  const tokenPayload = getTokenPayload();
+  const roles = new Set();
 
-  const possibleRoles = [
-    user.role,
-    user.userRole,
-    user.user_type,
-    user.userType,
-    user.role_name,
-    user.roleName,
-    user.primaryRole,
-    user.primary_role,
-    user.roles,
-    user.permissions?.role,
-    user.account?.role,
-  ];
+  const sources = [
+    user,
+    user?.user,
+    user?.data,
+    user?.data?.user,
+    user?.profile,
+    user?.account,
+    tokenPayload,
+    tokenPayload?.user,
+    tokenPayload?.data,
+  ].filter(Boolean);
 
-  const roles = [];
+  sources.forEach((source) => {
+    if (typeof source !== "object") return;
 
-  possibleRoles.forEach((value) => {
-    if (Array.isArray(value)) {
-      value.forEach((item) => {
-        const role = normalizeRole(item);
-        if (role) roles.push(role);
-      });
-    } else {
-      const role = normalizeRole(value);
-      if (role) roles.push(role);
-    }
+    [
+      "role",
+      "userRole",
+      "user_role",
+      "user_type",
+      "userType",
+      "role_name",
+      "roleName",
+      "primaryRole",
+      "primary_role",
+      "roles",
+      "permissions?.role",
+      "account?.role",
+    ].forEach((key) => {
+      // Explicitly handle nested keys rather than evaluating a path string.
+      if (key === "permissions?.role") {
+        addRoleValue(source.permissions?.role, roles);
+      } else if (key === "account?.role") {
+        addRoleValue(source.account?.role, roles);
+      } else {
+        addRoleValue(source[key], roles);
+      }
+    });
+
+    // Some JWTs/auth APIs use these claim names.
+    addRoleValue(source.authorities, roles);
+    addRoleValue(source.realm_access?.roles, roles);
+    addRoleValue(source.resource_access?.roles, roles);
   });
 
-  return [...new Set(roles)];
+  return [...roles];
 };
 
 // ============================================================
@@ -115,40 +202,31 @@ const getUserRoles = () => {
 // ============================================================
 
 const roleRoutes = {
-  // Platform Admin
   platform_admin: "/platform-admin/dashboard",
 
-  // Organization Admin
   admin: "/admin/dashboard",
   organization_admin: "/admin/dashboard",
 
-  // Procurement
   procurement_manager: "/procurement-manager/dashboard",
   procurement_specialist: "/procurement-specialist/dashboard",
 
-  // Auditor
   auditor: "/auditor/dashboard",
 
-  // Supplier
+  supplier: "/supplier/dashboard",
   supplier_user: "/supplier/dashboard",
 
-  // Finance
   finance: "/finance/dashboard",
   finance_manager: "/finance/dashboard",
 
-  // Manager
   manager: "/manager/dashboard",
   department_manager: "/manager/dashboard",
 
-  // Employee
   employee: "/employee/dashboard",
   requester: "/employee/dashboard",
 };
 
-// ============================================================
-// ROLE PRIORITY
-// ============================================================
-
+// Higher priority is used only for generic /dashboard redirects.
+// It does not override a dashboard route the user is already allowed to view.
 const rolePriority = [
   "platform_admin",
   "organization_admin",
@@ -157,6 +235,7 @@ const rolePriority = [
   "procurement_specialist",
   "auditor",
   "supplier_user",
+  "supplier",
   "finance_manager",
   "finance",
   "department_manager",
@@ -165,17 +244,8 @@ const rolePriority = [
   "employee",
 ];
 
-// ============================================================
-// GET USER DASHBOARD
-// ============================================================
-
-const getDashboardForUser = () => {
-  const roles = getUserRoles();
-
-  const primaryRole = rolePriority.find((role) =>
-    roles.includes(role)
-  );
-
+const getDashboardForUser = (roles = getUserRoles()) => {
+  const primaryRole = rolePriority.find((role) => roles.includes(role));
   return roleRoutes[primaryRole] || "/login";
 };
 
@@ -198,25 +268,32 @@ const rolePermissions = {
 
   platformAdmin: ["platform_admin"],
 
-  supplier: ["supplier_user"],
+  supplier: ["supplier", "supplier_user"],
 
   auditor: ["auditor"],
 };
 
 // ============================================================
 // PROTECTED ROUTE
+// Important: if a user is authorized for the current URL, keep them
+// on that URL. Do not redirect them to a "primary" role dashboard.
 // ============================================================
 
-function ProtectedRoute({
-  children,
-  allowedRoles = [],
-}) {
+function ProtectedRoute({ children, allowedRoles = [] }) {
   const location = useLocation();
 
-  const token = getToken();
-  const roles = getUserRoles();
+  const auth = useMemo(() => {
+    const token = getToken();
+    const roles = getUserRoles();
 
-  if (!token) {
+    return {
+      token,
+      roles,
+      hasAccess: allowedRoles.some((role) => roles.includes(role)),
+    };
+  }, [allowedRoles]);
+
+  if (!auth.token) {
     return (
       <Navigate
         to="/login"
@@ -226,27 +303,24 @@ function ProtectedRoute({
     );
   }
 
-  if (roles.length === 0) {
+  if (auth.roles.length === 0) {
     return (
       <Navigate
         to="/login"
         replace
-        state={{ from: location }}
+        state={{ from: location, reason: "role_not_found" }}
       />
     );
   }
 
-  const hasAccess = allowedRoles.some((role) =>
-    roles.includes(role)
-  );
-
-  if (!hasAccess) {
-    const dashboard = getDashboardForUser();
+  if (!auth.hasAccess) {
+    const dashboard = getDashboardForUser(auth.roles);
 
     return (
       <Navigate
         to={dashboard}
         replace
+        state={{ reason: "role_not_authorized" }}
       />
     );
   }
@@ -260,17 +334,15 @@ function ProtectedRoute({
 
 function DashboardRedirect() {
   const token = getToken();
+  const roles = getUserRoles();
 
   if (!token) {
     return <Navigate to="/login" replace />;
   }
 
-  return (
-    <Navigate
-      to={getDashboardForUser()}
-      replace
-    />
-  );
+  const dashboard = getDashboardForUser(roles);
+
+  return <Navigate to={dashboard} replace />;
 }
 
 // ============================================================
@@ -281,7 +353,6 @@ export default function App() {
   return (
     <BrowserRouter>
       <Routes>
-
         {/* PUBLIC ROUTES */}
 
         <Route
@@ -398,7 +469,7 @@ export default function App() {
           }
         />
 
-        {/* OLD PROCUREMENT URLS */}
+        {/* LEGACY PROCUREMENT URLS */}
 
         <Route
           path="/procurement"
@@ -410,7 +481,7 @@ export default function App() {
           element={<DashboardRedirect />}
         />
 
-        {/* GENERAL DASHBOARD REDIRECT */}
+        {/* GENERIC DASHBOARD REDIRECT */}
 
         <Route
           path="/dashboard"
@@ -423,7 +494,6 @@ export default function App() {
           path="*"
           element={<Navigate to="/landingpage" replace />}
         />
-
       </Routes>
     </BrowserRouter>
   );

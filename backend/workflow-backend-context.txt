@@ -1,0 +1,2451 @@
+
+==================== .\src\modules\workflows\workflows.routes.js ====================
+
+import { Router } from 'express';
+
+import { authenticate } from '../../middleware/auth.js';
+import { requirePermission } from '../../middleware/rbac.js';
+import { validate } from '../../middleware/validate.js';
+
+import {
+  act,
+  activate,
+  create,
+  createVersion,
+  get,
+  list,
+  pendingTasks,
+  remove,
+  updateVersion,
+} from './workflows.controller.js';
+
+import {
+  createWorkflowSchema,
+  createWorkflowVersionSchema,
+  pendingTasksSchema,
+  taskActionSchema,
+  taskIdSchema,
+  workflowIdSchema,
+} from './workflows.schema.js';
+
+export const router = Router();
+
+// Require authentication for all workflow routes.
+router.use(authenticate);
+
+// List workflows.
+router.get(
+  '/',
+  requirePermission('workflows:manage'),
+  list
+);
+
+// Create a workflow.
+router.post(
+  '/',
+  requirePermission('workflows:manage'),
+  validate(createWorkflowSchema),
+  create
+);
+
+// List pending approval tasks.
+router.get(
+  '/tasks/pending',
+  requirePermission('approvals:read'),
+  validate(pendingTasksSchema, 'query'),
+  pendingTasks
+);
+
+// Approve, reject, or request changes for a task.
+router.post(
+  '/tasks/:taskId/actions',
+  requirePermission('approvals:act'),
+  validate(taskIdSchema, 'params'),
+  validate(taskActionSchema),
+  act
+);
+
+// Activate a workflow.
+router.post(
+  '/:id/activate',
+  requirePermission('workflows:manage'),
+  validate(workflowIdSchema, 'params'),
+  activate
+);
+
+// Create a new workflow version.
+router.post(
+  '/:id/versions',
+  requirePermission('workflows:manage'),
+  validate(workflowIdSchema, 'params'),
+  validate(createWorkflowVersionSchema),
+  createVersion
+);
+
+// Update a workflow version.
+router.patch(
+  '/:id',
+  requirePermission('workflows:manage'),
+  validate(workflowIdSchema, 'params'),
+  validate(createWorkflowVersionSchema),
+  updateVersion
+);
+
+// Delete a workflow.
+router.delete(
+  '/:id',
+  requirePermission('workflows:manage'),
+  validate(workflowIdSchema, 'params'),
+  remove
+);
+
+// Get a workflow by ID.
+router.get(
+  '/:id',
+  requirePermission('workflows:manage'),
+  validate(workflowIdSchema, 'params'),
+  get
+);
+
+
+==================== .\src\modules\workflows\workflows.controller.js ====================
+
+import { getRequestContext } from '../../middleware/auth.js';
+
+import {
+  actOnTask,
+  activateWorkflow,
+  createWorkflow,
+  createWorkflowVersion,
+  deleteWorkflow,
+  getWorkflow,
+  listPendingTasks,
+  listWorkflows,
+} from './workflows.repository.js';
+
+export const list = async (req, res, next) => {
+  try {
+    res.json({
+      data: await listWorkflows(getRequestContext(req)),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const create = async (req, res, next) => {
+  try {
+    res.status(201).json({
+      data: await createWorkflow(
+        getRequestContext(req),
+        req.body
+      ),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const get = async (req, res, next) => {
+  try {
+    res.json({
+      data: await getWorkflow(
+        getRequestContext(req),
+        req.params.id
+      ),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const createVersion = async (req, res, next) => {
+  try {
+    res.status(201).json({
+      data: await createWorkflowVersion(
+        getRequestContext(req),
+        req.params.id,
+        req.body
+      ),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateVersion = async (req, res, next) => {
+  try {
+    res.status(201).json({
+      data: await createWorkflowVersion(
+        getRequestContext(req),
+        req.params.id,
+        req.body
+      ),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const remove = async (req, res, next) => {
+  try {
+    await deleteWorkflow(
+      getRequestContext(req),
+      req.params.id
+    );
+
+    res.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const activate = async (req, res, next) => {
+  try {
+    res.json({
+      data: await activateWorkflow(
+        getRequestContext(req),
+        req.params.id
+      ),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const pendingTasks = async (req, res, next) => {
+  try {
+    const query = {
+      limit: Number(req.query.limit ?? 25),
+      offset: Number(req.query.offset ?? 0),
+    };
+
+    const result = await listPendingTasks(
+      getRequestContext(req),
+      query
+    );
+
+    res.json({
+      ...result,
+      pagination: {
+        limit: query.limit,
+        offset: query.offset,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const act = async (req, res, next) => {
+  try {
+    res.json({
+      data: await actOnTask(
+        getRequestContext(req),
+        req.params.taskId,
+        req.body
+      ),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+
+==================== .\src\modules\workflows\workflows.repository.js ====================
+
+import { withTenantTransaction } from "../../config/database.js";
+import { AppError } from "../../utils/errors.js";
+import { workflowGraphSchema } from "./workflows.schema.js";
+import { enqueueInAppNotification } from "../notifications/events.js";
+
+// ============================================================
+// CONSTANTS
+// ============================================================
+
+const RESOURCE_PURCHASE_REQUEST = "purchase_request";
+
+const TASK_PENDING = "PENDING";
+const TASK_APPROVED = "APPROVED";
+const TASK_REJECTED = "REJECTED";
+const TASK_CHANGES_REQUESTED = "CHANGES_REQUESTED";
+
+const RUNNING = "RUNNING";
+const RUN_APPROVED = "APPROVED";
+const RUN_REJECTED = "REJECTED";
+const RUN_CANCELLED = "CANCELLED";
+
+const MANAGER_APPROVAL_NODE = "manager_approval";
+const FINANCE_APPROVAL_NODE = "finance_approval";
+
+// ============================================================
+// GENERAL HELPERS
+// ============================================================
+
+function requiredContext(context) {
+  if (!context?.tenantId || !context?.userId) {
+    throw new AppError(
+      403,
+      "INVALID_CONTEXT",
+      "A valid tenant and authenticated user are required."
+    );
+  }
+}
+
+function validateGraph(graph) {
+  const parsed = workflowGraphSchema.safeParse(graph);
+
+  if (!parsed.success) {
+    throw new AppError(
+      422,
+      "INVALID_WORKFLOW",
+      "The workflow graph is invalid."
+    );
+  }
+
+  const validated = parsed.data;
+
+  if (!validated.nodes.some((node) => node.type === "approval")) {
+    throw new AppError(
+      422,
+      "INVALID_WORKFLOW",
+      "The workflow must contain at least one approval node."
+    );
+  }
+
+  return validated;
+}
+
+function isUniqueViolation(error) {
+  return error?.code === "23505";
+}
+
+function isForeignKeyViolation(error) {
+  return error?.code === "23503";
+}
+
+function normalizeAction(action) {
+  const normalized = String(action ?? "").trim().toLowerCase();
+
+  if (!["approve", "reject", "request_changes"].includes(normalized)) {
+    throw new AppError(
+      422,
+      "INVALID_APPROVAL_ACTION",
+      "Decision must be approve, reject, or request_changes."
+    );
+  }
+
+  return normalized;
+}
+
+function parseActiveNodes(activeNode, fallbackNodeId) {
+  if (Array.isArray(activeNode)) {
+    if (
+      activeNode.length &&
+      activeNode.every((value) => typeof value === "string")
+    ) {
+      return activeNode;
+    }
+
+    throw new AppError(
+      409,
+      "INVALID_WORKFLOW_STATE",
+      "Workflow run has an invalid active stage."
+    );
+  }
+
+  if (activeNode === null || activeNode === undefined) {
+    return fallbackNodeId ? [fallbackNodeId] : [];
+  }
+
+  if (typeof activeNode !== "string") {
+    throw new AppError(
+      409,
+      "INVALID_WORKFLOW_STATE",
+      "Workflow run has an invalid active stage."
+    );
+  }
+
+  try {
+    const parsed = JSON.parse(activeNode);
+
+    if (
+      Array.isArray(parsed) &&
+      parsed.every((value) => typeof value === "string")
+    ) {
+      return parsed;
+    }
+
+    if (typeof parsed === "string") return [parsed];
+
+    throw new AppError(
+      409,
+      "INVALID_WORKFLOW_STATE",
+      "Workflow run has an invalid active stage."
+    );
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    return [activeNode];
+  }
+}
+
+// ============================================================
+// WORKFLOW GRAPH TRAVERSAL
+// ============================================================
+
+function nextApprovalStage(graph, origins) {
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+  const outgoing = new Map();
+
+  for (const edge of graph.edges) {
+    if (!byId.has(edge.from) || !byId.has(edge.to)) {
+      throw new AppError(
+        422,
+        "INVALID_WORKFLOW",
+        `Workflow edge references an invalid node: ${edge.from} -> ${edge.to}`
+      );
+    }
+
+    const successors = outgoing.get(edge.from) ?? [];
+    successors.push(edge.to);
+    outgoing.set(edge.from, successors);
+  }
+
+  const queue = origins.flatMap((id) => outgoing.get(id) ?? []);
+  const visited = new Set();
+  const approvals = new Set();
+  let reachesEnd = false;
+
+  while (queue.length > 0) {
+    const id = queue.shift();
+
+    if (visited.has(id)) continue;
+    visited.add(id);
+
+    const node = byId.get(id);
+
+    if (!node) {
+      throw new AppError(
+        422,
+        "INVALID_WORKFLOW",
+        `Workflow node "${id}" does not exist.`
+      );
+    }
+
+    if (node.type === "approval") {
+      approvals.add(id);
+      continue;
+    }
+
+    if (node.type === "end") {
+      reachesEnd = true;
+      continue;
+    }
+
+    queue.push(...(outgoing.get(id) ?? []));
+  }
+
+  return {
+    nodeIds: [...approvals],
+    reachesEnd,
+  };
+}
+
+// ============================================================
+// APPROVAL ASSIGNEE VALIDATION
+// ============================================================
+
+async function validateStageAssignees(client, tenantId, graph, nodeIds) {
+  if (!tenantId) {
+    throw new AppError(
+      403,
+      "INVALID_TENANT",
+      "Tenant context is missing."
+    );
+  }
+
+  const approvalNodes = nodeIds.map((nodeId) =>
+    graph.nodes.find((node) => node.id === nodeId)
+  );
+
+  if (approvalNodes.some((node) => !node || node.type !== "approval")) {
+    throw new AppError(
+      422,
+      "INVALID_WORKFLOW_NODE",
+      "The next approval stage contains an invalid approval node."
+    );
+  }
+
+  const missingNodes = approvalNodes.filter((node) => !node.assigneeId);
+
+  if (missingNodes.length) {
+    throw new AppError(
+      422,
+      "MISSING_WORKFLOW_ASSIGNEE",
+      `Missing assignee for: ${missingNodes
+        .map((node) => node.id)
+        .join(", ")}`
+    );
+  }
+
+  const uniqueAssignees = [
+    ...new Set(
+      approvalNodes.map((node) =>
+        String(node.assigneeId).trim().toLowerCase()
+      )
+    ),
+  ];
+
+  const uuidRegex =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  const malformedIds = uniqueAssignees.filter(
+    (id) => !uuidRegex.test(id)
+  );
+
+  if (malformedIds.length) {
+    throw new AppError(
+      422,
+      "INVALID_WORKFLOW_ASSIGNEE",
+      `Invalid assignee UUID: ${malformedIds.join(", ")}`
+    );
+  }
+
+  await client.query(
+    `SELECT set_config('app.tenant_id', $1, true)`,
+    [String(tenantId)]
+  );
+
+  const tenantCheck = await client.query(`
+    SELECT
+      app_current_tenant_id()::text AS tenant_id,
+      current_setting('app.tenant_id', true) AS configured_tenant
+  `);
+
+  const databaseTenantId = tenantCheck.rows[0]?.tenant_id;
+
+  if (
+    !databaseTenantId ||
+    String(databaseTenantId).toLowerCase() !==
+      String(tenantId).toLowerCase()
+  ) {
+    throw new AppError(
+      403,
+      "TENANT_CONTEXT_MISMATCH",
+      `Database tenant context mismatch. Expected ${tenantId}, received ${
+        databaseTenantId ?? "NULL"
+      }.`
+    );
+  }
+
+  const result = await client.query(
+    `SELECT id, tenant_id, is_active
+     FROM public.users
+     WHERE id = ANY($1::uuid[])
+       AND tenant_id = $2::uuid`,
+    [uniqueAssignees, tenantId]
+  );
+
+  const usersById = new Map(
+    result.rows.map((user) => [
+      String(user.id).trim().toLowerCase(),
+      user,
+    ])
+  );
+
+  const invalidAssignees = [];
+
+  for (const node of approvalNodes) {
+    const assigneeId = String(node.assigneeId).trim().toLowerCase();
+    const user = usersById.get(assigneeId);
+
+    if (!user) {
+      invalidAssignees.push(
+        `${node.id}: ${assigneeId} not found, belongs to another tenant, or is hidden by RLS`
+      );
+      continue;
+    }
+
+    if (
+      String(user.tenant_id).trim().toLowerCase() !==
+      String(tenantId).trim().toLowerCase()
+    ) {
+      invalidAssignees.push(
+        `${node.id}: ${assigneeId} belongs to another tenant`
+      );
+      continue;
+    }
+
+    if (user.is_active !== true) {
+      invalidAssignees.push(`${node.id}: ${assigneeId} is inactive`);
+    }
+  }
+
+  if (invalidAssignees.length) {
+    const diagnostics = await client.query(`
+      SELECT
+        current_database() AS database_name,
+        current_user AS database_user,
+        session_user AS session_user,
+        inet_server_addr() AS server_address,
+        inet_server_port() AS server_port,
+        version() AS postgres_version,
+        current_setting('app.tenant_id', true) AS configured_tenant,
+        app_current_tenant_id()::text AS active_tenant,
+        row_security_active('public.users') AS users_rls_active
+    `);
+
+    console.error("[ETDOX WORKFLOW ASSIGNEE NOT VISIBLE]", {
+      ...diagnostics.rows[0],
+      expectedTenant: String(tenantId),
+      requestedAssignees: uniqueAssignees,
+      visibleAssignees: result.rows.map((user) => ({
+        id: user.id,
+        tenantId: user.tenant_id,
+        isActive: user.is_active,
+      })),
+      invalidAssignees,
+    });
+
+    throw new AppError(
+      422,
+      "INVALID_WORKFLOW_ASSIGNEE",
+      `Approval assignee validation failed: ${invalidAssignees.join(
+        "; "
+      )}. Check the user record, tenant ID, database connection, and users RLS policy.`
+    );
+  }
+
+  return true;
+}
+
+// ============================================================
+// AUDIT
+// ============================================================
+
+async function audit(client, context, action, resourceId, metadata = {}) {
+  await client.query(
+    `INSERT INTO public.audit_events
+      (tenant_id, actor_type, actor_id, action, resource_type, resource_id, metadata)
+     VALUES ($1, 'USER', $2, $3, 'workflow', $4, $5::jsonb)`,
+    [
+      context.tenantId,
+      context.userId,
+      action,
+      resourceId,
+      JSON.stringify(metadata),
+    ]
+  );
+}
+
+// ============================================================
+// CREATE APPROVAL TASKS
+// ============================================================
+
+async function createStageTasks(client, context, runId, graph, nodeIds) {
+  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
+
+  const run = await client.query(
+    `SELECT resource_type, resource_id
+     FROM public.workflow_runs
+     WHERE tenant_id = $1 AND id = $2`,
+    [context.tenantId, runId]
+  );
+
+  if (!run.rowCount) {
+    throw new AppError(
+      404,
+      "WORKFLOW_RUN_NOT_FOUND",
+      "Workflow run not found while creating approval tasks."
+    );
+  }
+
+  let resourceName = `${run.rows[0].resource_type} ${run.rows[0].resource_id}`;
+
+  if (run.rows[0].resource_type === RESOURCE_PURCHASE_REQUEST) {
+    const request = await client.query(
+      `SELECT request_number
+       FROM public.purchase_requests
+       WHERE tenant_id = $1 AND id = $2`,
+      [context.tenantId, run.rows[0].resource_id]
+    );
+
+    if (request.rowCount) {
+      resourceName = request.rows[0].request_number;
+    }
+  }
+
+  for (const nodeId of nodeIds) {
+    const node = nodes.get(nodeId);
+
+    if (!node || node.type !== "approval" || !node.assigneeId) {
+      throw new AppError(
+        422,
+        "INVALID_WORKFLOW",
+        `Invalid approval node or missing assignee: "${nodeId}".`
+      );
+    }
+
+    const task = await client.query(
+      `INSERT INTO public.approval_tasks
+        (tenant_id, workflow_run_id, node_id, assignee_id, status)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id`,
+      [context.tenantId, runId, node.id, node.assigneeId, TASK_PENDING]
+    );
+
+    const taskId = task.rows[0].id;
+
+    await audit(client, context, "approval_task.created", taskId, {
+      workflowRunId: runId,
+      nodeId: node.id,
+      assigneeId: node.assigneeId,
+    });
+
+    await enqueueInAppNotification(
+      client,
+      context.tenantId,
+      node.assigneeId,
+      "approval.task_assigned",
+      `Approval required for ${resourceName}`,
+      {
+        taskId,
+        workflowRunId: runId,
+        resourceType: run.rows[0].resource_type,
+        resourceId: run.rows[0].resource_id,
+        nodeId: node.id,
+      }
+    );
+  }
+}
+
+// ============================================================
+// START WORKFLOW RUN
+// ============================================================
+
+export async function startWorkflowRun(
+  client,
+  context,
+  definitionId,
+  resourceType,
+  resourceId,
+  graph
+) {
+  requiredContext(context);
+  const validatedGraph = validateGraph(graph);
+
+  const start = validatedGraph.nodes.find(
+    (node) => node.type === "start"
+  );
+
+  if (!start) {
+    throw new AppError(
+      422,
+      "INVALID_WORKFLOW",
+      "The workflow graph has no start node."
+    );
+  }
+
+  const stage = nextApprovalStage(validatedGraph, [start.id]);
+
+  if (!stage.nodeIds.length) {
+    throw new AppError(
+      422,
+      "INVALID_WORKFLOW",
+      "The workflow graph has no approval stage."
+    );
+  }
+
+  await validateStageAssignees(
+    client,
+    context.tenantId,
+    validatedGraph,
+    stage.nodeIds
+  );
+
+  const inserted = await client.query(
+    `INSERT INTO public.workflow_runs
+      (tenant_id, definition_id, resource_type, resource_id, status, active_node)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     RETURNING *`,
+    [
+      context.tenantId,
+      definitionId,
+      resourceType,
+      resourceId,
+      RUNNING,
+      JSON.stringify(stage.nodeIds),
+    ]
+  );
+
+  const run = inserted.rows[0];
+
+  await createStageTasks(
+    client,
+    context,
+    run.id,
+    validatedGraph,
+    stage.nodeIds
+  );
+
+  await audit(client, context, "workflow_run.started", run.id, {
+    definitionId,
+    resourceType,
+    resourceId,
+    activeNodes: stage.nodeIds,
+  });
+
+  return run;
+}
+
+// ============================================================
+// LIST WORKFLOWS
+// ============================================================
+
+export async function listWorkflows(context) {
+  requiredContext(context);
+
+  return withTenantTransaction(context.tenantId, async (client) => {
+    const result = await client.query(
+      `SELECT id, tenant_id, name, version, resource_type, graph,
+              is_active, created_by, created_at, updated_at
+       FROM public.workflow_definitions
+       WHERE tenant_id = $1
+       ORDER BY name, version DESC`,
+      [context.tenantId]
+    );
+
+    return result.rows;
+  });
+}
+
+// ============================================================
+// GET WORKFLOW
+// ============================================================
+
+export async function getWorkflow(context, id) {
+  requiredContext(context);
+
+  return withTenantTransaction(context.tenantId, async (client) => {
+    const result = await client.query(
+      `SELECT id, tenant_id, name, version, resource_type, graph,
+              is_active, created_by, created_at, updated_at
+       FROM public.workflow_definitions
+       WHERE tenant_id = $1 AND id = $2`,
+      [context.tenantId, id]
+    );
+
+    if (!result.rowCount) {
+      throw new AppError(
+        404,
+        "NOT_FOUND",
+        "Workflow definition not found."
+      );
+    }
+
+    return result.rows[0];
+  });
+}
+
+// ============================================================
+// CREATE WORKFLOW
+// ============================================================
+
+export async function createWorkflow(context, input) {
+  requiredContext(context);
+  const graph = validateGraph(input.graph);
+
+  return withTenantTransaction(context.tenantId, async (client) => {
+    try {
+      const result = await client.query(
+        `INSERT INTO public.workflow_definitions
+          (tenant_id, name, version, resource_type, graph, is_active, created_by)
+         VALUES ($1, $2, 1, $3, $4::jsonb, false, $5)
+         RETURNING *`,
+        [
+          context.tenantId,
+          input.name,
+          input.resourceType,
+          JSON.stringify(graph),
+          context.userId,
+        ]
+      );
+
+      await audit(client, context, "workflow.created", result.rows[0].id, {
+        version: 1,
+      });
+
+      return result.rows[0];
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new AppError(
+          409,
+          "WORKFLOW_VERSION_EXISTS",
+          "A workflow with this name already exists."
+        );
+      }
+
+      throw error;
+    }
+  });
+}
+
+// ============================================================
+// CREATE WORKFLOW VERSION
+// ============================================================
+
+export async function createWorkflowVersion(context, id, input) {
+  requiredContext(context);
+
+  return withTenantTransaction(context.tenantId, async (client) => {
+    const current = await client.query(
+      `SELECT name, resource_type, graph
+       FROM public.workflow_definitions
+       WHERE tenant_id = $1 AND id = $2
+       FOR UPDATE`,
+      [context.tenantId, id]
+    );
+
+    if (!current.rowCount) {
+      throw new AppError(
+        404,
+        "NOT_FOUND",
+        "Workflow definition not found."
+      );
+    }
+
+    const name = input.name ?? current.rows[0].name;
+    const graph = validateGraph(input.graph ?? current.rows[0].graph);
+
+    const version = await client.query(
+      `SELECT COALESCE(MAX(version), 0) + 1 AS next_version
+       FROM public.workflow_definitions
+       WHERE tenant_id = $1 AND name = $2 AND resource_type = $3`,
+      [context.tenantId, name, current.rows[0].resource_type]
+    );
+
+    try {
+      const result = await client.query(
+        `INSERT INTO public.workflow_definitions
+          (tenant_id, name, version, resource_type, graph, is_active, created_by)
+         VALUES ($1, $2, $3, $4, $5::jsonb, false, $6)
+         RETURNING *`,
+        [
+          context.tenantId,
+          name,
+          version.rows[0].next_version,
+          current.rows[0].resource_type,
+          JSON.stringify(graph),
+          context.userId,
+        ]
+      );
+
+      await audit(
+        client,
+        context,
+        "workflow.version_created",
+        result.rows[0].id,
+        {
+          sourceWorkflowId: id,
+          version: result.rows[0].version,
+        }
+      );
+
+      return result.rows[0];
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new AppError(
+          409,
+          "WORKFLOW_VERSION_EXISTS",
+          "A workflow version with this name already exists."
+        );
+      }
+
+      throw error;
+    }
+  });
+}
+
+// ============================================================
+// ACTIVATE WORKFLOW
+// ============================================================
+
+export async function activateWorkflow(context, id) {
+  requiredContext(context);
+
+  return withTenantTransaction(context.tenantId, async (client) => {
+    const target = await client.query(
+      `SELECT id, name, resource_type, graph, is_active
+       FROM public.workflow_definitions
+       WHERE tenant_id = $1 AND id = $2
+       FOR UPDATE`,
+      [context.tenantId, id]
+    );
+
+    if (!target.rowCount) {
+      throw new AppError(
+        404,
+        "NOT_FOUND",
+        "Workflow definition not found."
+      );
+    }
+
+    const graph = validateGraph(target.rows[0].graph);
+
+    const approvalNodes = graph.nodes
+      .filter((node) => node.type === "approval")
+      .map((node) => node.id);
+
+    await validateStageAssignees(
+      client,
+      context.tenantId,
+      graph,
+      approvalNodes
+    );
+
+    await client.query(
+      `UPDATE public.workflow_definitions
+       SET is_active = false, updated_at = now()
+       WHERE tenant_id = $1 AND resource_type = $2
+         AND is_active = true AND id <> $3`,
+      [context.tenantId, target.rows[0].resource_type, id]
+    );
+
+    const updated = await client.query(
+      `UPDATE public.workflow_definitions
+       SET is_active = true, updated_at = now()
+       WHERE tenant_id = $1 AND id = $2
+       RETURNING *`,
+      [context.tenantId, id]
+    );
+
+    if (!target.rows[0].is_active) {
+      await audit(client, context, "workflow.activated", id, {
+        name: target.rows[0].name,
+      });
+    }
+
+    return updated.rows[0];
+  });
+}
+
+// ============================================================
+// DELETE WORKFLOW
+// ============================================================
+
+export async function deleteWorkflow(context, id) {
+  requiredContext(context);
+
+  return withTenantTransaction(context.tenantId, async (client) => {
+    const current = await client.query(
+      `SELECT is_active
+       FROM public.workflow_definitions
+       WHERE tenant_id = $1 AND id = $2
+       FOR UPDATE`,
+      [context.tenantId, id]
+    );
+
+    if (!current.rowCount) {
+      throw new AppError(
+        404,
+        "NOT_FOUND",
+        "Workflow definition not found."
+      );
+    }
+
+    if (current.rows[0].is_active) {
+      throw new AppError(
+        409,
+        "ACTIVE_WORKFLOW",
+        "Deactivate the workflow before deleting it."
+      );
+    }
+
+    await audit(client, context, "workflow.deleted", id, {});
+
+    try {
+      await client.query(
+        `DELETE FROM public.workflow_definitions
+         WHERE tenant_id = $1 AND id = $2`,
+        [context.tenantId, id]
+      );
+    } catch (error) {
+      if (isForeignKeyViolation(error)) {
+        throw new AppError(
+          409,
+          "WORKFLOW_IN_USE",
+          "A workflow referenced by a run cannot be deleted."
+        );
+      }
+
+      throw error;
+    }
+  });
+}
+
+// ============================================================
+// LIST PENDING APPROVAL TASKS
+// ============================================================
+
+export async function listPendingTasks(context, options = {}) {
+  requiredContext(context);
+
+  const limit = Math.min(
+    Math.max(Number(options.limit) || 20, 1),
+    100
+  );
+
+  const offset = Math.max(Number(options.offset) || 0, 0);
+
+  return withTenantTransaction(context.tenantId, async (client) => {
+    const result = await client.query(
+      `SELECT
+         t.*,
+         r.resource_type,
+         r.resource_id,
+         r.active_node,
+         d.name AS workflow_name,
+         pr.request_number,
+         pr.total_amount,
+         pr.currency,
+         pr.requester_id
+       FROM public.approval_tasks t
+       JOIN public.workflow_runs r
+         ON r.tenant_id = t.tenant_id
+        AND r.id = t.workflow_run_id
+       JOIN public.workflow_definitions d
+         ON d.tenant_id = r.tenant_id
+        AND d.id = r.definition_id
+       LEFT JOIN public.purchase_requests pr
+         ON pr.tenant_id = r.tenant_id
+        AND r.resource_type = 'purchase_request'
+        AND pr.id = r.resource_id
+       WHERE t.tenant_id = $1
+         AND t.status = $3
+         AND t.assignee_id = $2
+         AND r.status = $4
+       ORDER BY t.due_at NULLS LAST, t.created_at, t.id
+       LIMIT $5 OFFSET $6`,
+      [
+        context.tenantId,
+        context.userId,
+        TASK_PENDING,
+        RUNNING,
+        limit,
+        offset,
+      ]
+    );
+
+    const count = await client.query(
+      `SELECT COUNT(*)::text AS total
+       FROM public.approval_tasks t
+       JOIN public.workflow_runs r
+         ON r.tenant_id = t.tenant_id
+        AND r.id = t.workflow_run_id
+       WHERE t.tenant_id = $1
+         AND t.status = $3
+         AND t.assignee_id = $2
+         AND r.status = $4`,
+      [
+        context.tenantId,
+        context.userId,
+        TASK_PENDING,
+        RUNNING,
+      ]
+    );
+
+    return {
+      data: result.rows,
+      total: Number(count.rows[0].total),
+    };
+  });
+}
+
+// ============================================================
+// APPROVE / REJECT / REQUEST CHANGES
+// ============================================================
+
+export async function actOnTask(context, taskId, input = {}) {
+  requiredContext(context);
+
+  const action = normalizeAction(input.action ?? input.decision);
+
+  const comment =
+    typeof input.comment === "string"
+      ? input.comment.trim() || null
+      : null;
+
+  return withTenantTransaction(context.tenantId, async (client) => {
+    const initialTask = await client.query(
+      `SELECT workflow_run_id
+       FROM public.approval_tasks
+       WHERE tenant_id = $1 AND id = $2`,
+      [context.tenantId, taskId]
+    );
+
+    if (!initialTask.rowCount) {
+      throw new AppError(
+        404,
+        "NOT_FOUND",
+        "Approval task not found."
+      );
+    }
+
+    const runId = initialTask.rows[0].workflow_run_id;
+
+    const run = await client.query(
+      `SELECT
+         r.status,
+         r.active_node,
+         r.resource_type,
+         r.resource_id,
+         d.graph
+       FROM public.workflow_runs r
+       JOIN public.workflow_definitions d
+         ON d.tenant_id = r.tenant_id
+        AND d.id = r.definition_id
+       WHERE r.tenant_id = $1
+         AND r.id = $2
+       FOR UPDATE OF r`,
+      [context.tenantId, runId]
+    );
+
+    if (!run.rowCount || run.rows[0].status !== RUNNING) {
+      throw new AppError(
+        409,
+        "INVALID_STATE",
+        "The workflow run is no longer active."
+      );
+    }
+
+    const lockedTask = await client.query(
+      `SELECT workflow_run_id, node_id, assignee_id, status
+       FROM public.approval_tasks
+       WHERE tenant_id = $1 AND id = $2
+       FOR UPDATE`,
+      [context.tenantId, taskId]
+    );
+
+    if (
+      !lockedTask.rowCount ||
+      lockedTask.rows[0].status !== TASK_PENDING
+    ) {
+      throw new AppError(
+        409,
+        "INVALID_STATE",
+        "This approval task is no longer pending."
+      );
+    }
+
+    const taskRow = lockedTask.rows[0];
+
+    if (
+      !taskRow.assignee_id ||
+      String(taskRow.assignee_id).toLowerCase() !==
+        String(context.userId).toLowerCase()
+    ) {
+      throw new AppError(
+        403,
+        "FORBIDDEN",
+        "This task is not assigned to the authenticated user."
+      );
+    }
+
+    const activeNodes = parseActiveNodes(
+      run.rows[0].active_node,
+      taskRow.node_id
+    );
+
+    if (!activeNodes.includes(taskRow.node_id)) {
+      throw new AppError(
+        409,
+        "INVALID_STATE",
+        "This task is not part of the active approval stage."
+      );
+    }
+
+    const graph = validateGraph(run.rows[0].graph);
+
+    // Make sure the task node exists in the workflow graph.
+    const currentNode = graph.nodes.find(
+      (node) => node.id === taskRow.node_id
+    );
+
+    if (!currentNode || currentNode.type !== "approval") {
+      throw new AppError(
+        409,
+        "INVALID_WORKFLOW_NODE",
+        "The approval task does not match a valid approval node."
+      );
+    }
+
+    const taskStatus =
+      action === "approve"
+        ? TASK_APPROVED
+        : action === "reject"
+          ? TASK_REJECTED
+          : TASK_CHANGES_REQUESTED;
+
+    const updatedTask = await client.query(
+      `UPDATE public.approval_tasks
+       SET status = $3,
+           action = $4,
+           comment = $5,
+           acted_at = now(),
+           updated_at = now()
+       WHERE tenant_id = $1
+         AND id = $2
+         AND status = $6
+       RETURNING *`,
+      [
+        context.tenantId,
+        taskId,
+        taskStatus,
+        action,
+        comment,
+        TASK_PENDING,
+      ]
+    );
+
+    if (!updatedTask.rowCount) {
+      throw new AppError(
+        409,
+        "INVALID_STATE",
+        "This approval task is no longer pending."
+      );
+    }
+
+    let runStatus = RUNNING;
+    let requestStatus = null;
+    let currentActiveNodes = activeNodes;
+
+    // --------------------------------------------------------
+    // REJECT / REQUEST CHANGES
+    // --------------------------------------------------------
+
+    if (action === "reject" || action === "request_changes") {
+      const finalRunStatus =
+        action === "reject" ? RUN_REJECTED : RUN_CANCELLED;
+
+      requestStatus =
+        action === "reject" ? "REJECTED" : "CHANGES_REQUESTED";
+
+      await client.query(
+        `UPDATE public.approval_tasks
+         SET status = 'CANCELLED',
+             updated_at = now()
+         WHERE tenant_id = $1
+           AND workflow_run_id = $2
+           AND status = $3`,
+        [context.tenantId, runId, TASK_PENDING]
+      );
+
+      await client.query(
+        `UPDATE public.workflow_runs
+         SET status = $3,
+             completed_at = now(),
+             active_node = NULL,
+             updated_at = now()
+         WHERE tenant_id = $1 AND id = $2`,
+        [context.tenantId, runId, finalRunStatus]
+      );
+
+      runStatus = finalRunStatus;
+      currentActiveNodes = [];
+    }
+
+    // --------------------------------------------------------
+    // APPROVE
+    // --------------------------------------------------------
+
+    else if (action === "approve") {
+      const remaining = await client.query(
+        `SELECT node_id
+         FROM public.approval_tasks
+         WHERE tenant_id = $1
+           AND workflow_run_id = $2
+           AND status = $3
+           AND node_id = ANY($4::text[])`,
+        [
+          context.tenantId,
+          runId,
+          TASK_PENDING,
+          activeNodes,
+        ]
+      );
+
+      if (remaining.rowCount > 0) {
+        await client.query(
+          `UPDATE public.workflow_runs
+           SET active_node = $3,
+               updated_at = now()
+           WHERE tenant_id = $1 AND id = $2`,
+          [
+            context.tenantId,
+            runId,
+            JSON.stringify(activeNodes),
+          ]
+        );
+      } else {
+        const stage = nextApprovalStage(graph, activeNodes);
+
+        if (stage.nodeIds.length > 0) {
+          await validateStageAssignees(
+            client,
+            context.tenantId,
+            graph,
+            stage.nodeIds
+          );
+
+          await createStageTasks(
+            client,
+            context,
+            runId,
+            graph,
+            stage.nodeIds
+          );
+
+          currentActiveNodes = stage.nodeIds;
+
+          await client.query(
+            `UPDATE public.workflow_runs
+             SET active_node = $3,
+                 updated_at = now()
+             WHERE tenant_id = $1 AND id = $2`,
+            [
+              context.tenantId,
+              runId,
+              JSON.stringify(currentActiveNodes),
+            ]
+          );
+
+          // --------------------------------------------------
+          // MANAGER APPROVED: MOVE REQUEST TO FINANCE
+          // --------------------------------------------------
+
+          if (
+            run.rows[0].resource_type === RESOURCE_PURCHASE_REQUEST &&
+            currentActiveNodes.includes(FINANCE_APPROVAL_NODE)
+          ) {
+            const financeStatusUpdate = await client.query(
+              `UPDATE public.purchase_requests
+               SET status = 'PENDING_FINANCE',
+                   updated_at = now()
+               WHERE tenant_id = $1
+                 AND id = $2
+                 AND workflow_run_id = $3
+                 AND status = 'IN_APPROVAL'`,
+              [
+                context.tenantId,
+                run.rows[0].resource_id,
+                runId,
+              ]
+            );
+
+            if (!financeStatusUpdate.rowCount) {
+              throw new AppError(
+                409,
+                "INVALID_STATE",
+                "Could not move the purchase request to Finance approval."
+              );
+            }
+
+            requestStatus = "PENDING_FINANCE";
+
+            await audit(
+              client,
+              context,
+              "purchase_request.pending_finance",
+              run.rows[0].resource_id,
+              {
+                workflowRunId: runId,
+                previousNodes: activeNodes,
+                activeNodes: currentActiveNodes,
+              }
+            );
+          }
+
+          await audit(
+            client,
+            context,
+            "workflow_run.stage_started",
+            runId,
+            {
+              activeNodes: currentActiveNodes,
+              previousNodes: activeNodes,
+            }
+          );
+        } else {
+          if (!stage.reachesEnd) {
+            throw new AppError(
+              422,
+              "INVALID_WORKFLOW",
+              "The workflow graph cannot advance to an approval stage or end node."
+            );
+          }
+
+          runStatus = RUN_APPROVED;
+          requestStatus = "APPROVED";
+          currentActiveNodes = [];
+
+          await client.query(
+            `UPDATE public.workflow_runs
+             SET status = $3,
+                 completed_at = now(),
+                 active_node = NULL,
+                 updated_at = now()
+             WHERE tenant_id = $1 AND id = $2`,
+            [
+              context.tenantId,
+              runId,
+              RUN_APPROVED,
+            ]
+          );
+        }
+      }
+    }
+
+    // --------------------------------------------------------
+    // UPDATE PURCHASE REQUEST STATUS
+    //
+    // IN_APPROVAL:
+    //   Initial Manager approval stage.
+    //
+    // PENDING_FINANCE:
+    //   Finance approval stage.
+    //
+    // APPROVED / REJECTED / CHANGES_REQUESTED:
+    //   Final workflow decisions.
+    // --------------------------------------------------------
+
+    if (
+      run.rows[0].resource_type === RESOURCE_PURCHASE_REQUEST &&
+      requestStatus &&
+      requestStatus !== "PENDING_FINANCE"
+    ) {
+      const updatedRequest = await client.query(
+        `UPDATE public.purchase_requests
+         SET status = $3,
+             approved_at = CASE
+               WHEN $3 = 'APPROVED' THEN now()
+               ELSE approved_at
+             END,
+             updated_at = now()
+         WHERE tenant_id = $1
+           AND id = $2
+           AND workflow_run_id = $4
+           AND status IN ('IN_APPROVAL', 'PENDING_FINANCE')`,
+        [
+          context.tenantId,
+          run.rows[0].resource_id,
+          requestStatus,
+          runId,
+        ]
+      );
+
+      if (!updatedRequest.rowCount) {
+        throw new AppError(
+          409,
+          "INVALID_STATE",
+          "The associated purchase request is not in this active approval run."
+        );
+      }
+
+      const purchaseRequest = await client.query(
+        `SELECT requester_id, request_number
+         FROM public.purchase_requests
+         WHERE tenant_id = $1 AND id = $2`,
+        [
+          context.tenantId,
+          run.rows[0].resource_id,
+        ]
+      );
+
+      if (purchaseRequest.rowCount) {
+        const requestNumber = purchaseRequest.rows[0].request_number;
+
+        const subject =
+          requestStatus === "APPROVED"
+            ? `Purchase request ${requestNumber} was approved`
+            : requestStatus === "REJECTED"
+              ? `Purchase request ${requestNumber} was rejected`
+              : `Changes were requested for purchase request ${requestNumber}`;
+
+        await enqueueInAppNotification(
+          client,
+          context.tenantId,
+          purchaseRequest.rows[0].requester_id,
+          `purchase_request.${requestStatus.toLowerCase()}`,
+          subject,
+          {
+            purchaseRequestId: run.rows[0].resource_id,
+            requestNumber,
+            status: requestStatus,
+          }
+        );
+      }
+    }
+
+    // --------------------------------------------------------
+    // AUDIT DECISION
+    // --------------------------------------------------------
+
+    await audit(
+      client,
+      context,
+      `approval_task.${action}`,
+      taskId,
+      {
+        workflowRunId: runId,
+        nodeId: taskRow.node_id,
+        runStatus,
+        requestStatus,
+        activeNodes: currentActiveNodes,
+        comment,
+      }
+    );
+
+    return {
+      success: true,
+      message:
+        action === "approve"
+          ? requestStatus === "APPROVED"
+            ? "Purchase request approved successfully."
+            : requestStatus === "PENDING_FINANCE"
+              ? "Manager approval successful. Request moved to Finance approval."
+              : "Approval successful. Workflow moved to the next stage."
+          : action === "reject"
+            ? "Purchase request rejected successfully."
+            : "Changes requested successfully.",
+
+      task: updatedTask.rows[0],
+      workflowRunStatus: runStatus,
+      purchaseRequestStatus: requestStatus,
+      activeNodes: currentActiveNodes,
+    };
+  });
+}
+
+
+==================== .\src\modules\workflows\workflows.schema.js ====================
+
+import { z } from "zod";
+
+// ============================================================
+// COMMON SCHEMAS
+// ============================================================
+
+const uuid = z.string().uuid();
+
+const graphNodeSchema = z.object({
+  id: z.string().trim().min(1).max(100),
+  type: z.enum(["start", "approval", "end"]),
+  assigneeId: uuid.nullable().optional(),
+}).strict();
+
+const graphEdgeSchema = z.object({
+  from: z.string().trim().min(1).max(100),
+  to: z.string().trim().min(1).max(100),
+}).strict();
+
+// ============================================================
+// WORKFLOW GRAPH SCHEMA
+//
+// Graph format:
+//
+// {
+//   nodes: [
+//     { id: "start", type: "start" },
+//     { id: "manager", type: "approval", assigneeId: "UUID" },
+//     { id: "finance", type: "approval", assigneeId: "UUID" },
+//     { id: "end", type: "end" }
+//   ],
+//   edges: [
+//     { from: "start", to: "manager" },
+//     { from: "manager", to: "finance" },
+//     { from: "finance", to: "end" }
+//   ]
+// }
+//
+// Supports sequential and parallel approval stages.
+// ============================================================
+
+export const workflowGraphSchema = z.object({
+  nodes: z.array(graphNodeSchema).min(2).max(200),
+  edges: z.array(graphEdgeSchema).min(1).max(500),
+}).strict().superRefine((graph, ctx) => {
+  const nodeMap = new Map();
+  const nodeIds = new Set();
+
+  // ----------------------------------------------------------
+  // NODE VALIDATION
+  // ----------------------------------------------------------
+
+  graph.nodes.forEach((node, index) => {
+    if (nodeIds.has(node.id)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["nodes", index, "id"],
+        message: "Node IDs must be unique",
+      });
+
+      return;
+    }
+
+    nodeIds.add(node.id);
+    nodeMap.set(node.id, node);
+  });
+
+  const startNodes = graph.nodes.filter(
+    (node) => node.type === "start"
+  );
+
+  const endNodes = graph.nodes.filter(
+    (node) => node.type === "end"
+  );
+
+  const approvalNodes = graph.nodes.filter(
+    (node) => node.type === "approval"
+  );
+
+  if (startNodes.length !== 1) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["nodes"],
+      message: "A workflow must contain exactly one start node",
+    });
+  }
+
+  if (endNodes.length !== 1) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["nodes"],
+      message: "A workflow must contain exactly one end node",
+    });
+  }
+
+  if (approvalNodes.length === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["nodes"],
+      message: "A workflow must contain at least one approval node",
+    });
+  }
+
+  // ----------------------------------------------------------
+  // GRAPH STRUCTURES
+  // ----------------------------------------------------------
+
+  const adjacency = new Map();
+  const reverseAdjacency = new Map();
+  const incoming = new Map();
+  const edgeKeys = new Set();
+
+  for (const node of graph.nodes) {
+    adjacency.set(node.id, []);
+    reverseAdjacency.set(node.id, []);
+    incoming.set(node.id, 0);
+  }
+
+  // ----------------------------------------------------------
+  // EDGE VALIDATION
+  // ----------------------------------------------------------
+
+  graph.edges.forEach((edge, index) => {
+    if (
+      !nodeIds.has(edge.from) ||
+      !nodeIds.has(edge.to)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["edges", index],
+        message: "Edge references an unknown node",
+      });
+
+      return;
+    }
+
+    if (edge.from === edge.to) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["edges", index],
+        message: "Self-referencing edges are not allowed",
+      });
+
+      return;
+    }
+
+    const edgeKey = `${edge.from}\u0000${edge.to}`;
+
+    if (edgeKeys.has(edgeKey)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["edges", index],
+        message: "Duplicate edges are not allowed",
+      });
+
+      return;
+    }
+
+    edgeKeys.add(edgeKey);
+
+    adjacency.get(edge.from).push(edge.to);
+    reverseAdjacency.get(edge.to).push(edge.from);
+
+    incoming.set(
+      edge.to,
+      incoming.get(edge.to) + 1
+    );
+  });
+
+  // ----------------------------------------------------------
+  // START AND END NODE RULES
+  // ----------------------------------------------------------
+
+  for (const node of graph.nodes) {
+    if (
+      node.type === "start" &&
+      incoming.get(node.id) !== 0
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["nodes"],
+        message: "The start node cannot have incoming edges",
+      });
+    }
+
+    if (
+      node.type === "end" &&
+      adjacency.get(node.id).length !== 0
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["nodes"],
+        message: "The end node cannot have outgoing edges",
+      });
+    }
+
+    if (
+      node.type === "start" &&
+      node.assigneeId
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["nodes"],
+        message: "The start node cannot have an assignee",
+      });
+    }
+
+    if (
+      node.type === "end" &&
+      node.assigneeId
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["nodes"],
+        message: "The end node cannot have an assignee",
+      });
+    }
+  }
+
+  // ----------------------------------------------------------
+  // CYCLE DETECTION
+  // Kahn's algorithm avoids recursive stack overflow.
+  // ----------------------------------------------------------
+
+  const inDegree = new Map(incoming);
+  const queue = [];
+
+  for (const node of graph.nodes) {
+    if (inDegree.get(node.id) === 0) {
+      queue.push(node.id);
+    }
+  }
+
+  let processedCount = 0;
+  let queueIndex = 0;
+
+  while (queueIndex < queue.length) {
+    const current = queue[queueIndex++];
+
+    processedCount++;
+
+    for (const next of adjacency.get(current) ?? []) {
+      const nextDegree = inDegree.get(next) - 1;
+
+      inDegree.set(next, nextDegree);
+
+      if (nextDegree === 0) {
+        queue.push(next);
+      }
+    }
+  }
+
+  if (processedCount !== graph.nodes.length) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["edges"],
+      message: "Workflow graphs cannot contain cycles",
+    });
+  }
+
+  // ----------------------------------------------------------
+  // REACHABILITY FROM START
+  // ----------------------------------------------------------
+
+  const start = startNodes[0];
+  const reachable = new Set();
+
+  if (start) {
+    const queue = [start.id];
+    let index = 0;
+
+    while (index < queue.length) {
+      const current = queue[index++];
+
+      if (reachable.has(current)) {
+        continue;
+      }
+
+      reachable.add(current);
+
+      for (const next of adjacency.get(current) ?? []) {
+        queue.push(next);
+      }
+    }
+  }
+
+  if (reachable.size !== graph.nodes.length) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["nodes"],
+      message: "Every node must be reachable from the start node",
+    });
+  }
+
+  // ----------------------------------------------------------
+  // REVERSE REACHABILITY TO END
+  // ----------------------------------------------------------
+
+  const end = endNodes[0];
+  const canReachEnd = new Set();
+
+  if (end) {
+    const queue = [end.id];
+    let index = 0;
+
+    while (index < queue.length) {
+      const current = queue[index++];
+
+      if (canReachEnd.has(current)) {
+        continue;
+      }
+
+      canReachEnd.add(current);
+
+      for (
+        const previous of reverseAdjacency.get(current) ?? []
+      ) {
+        queue.push(previous);
+      }
+    }
+  }
+
+  if (canReachEnd.size !== graph.nodes.length) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["nodes"],
+      message: "Every node must lead to the end node",
+    });
+  }
+
+  // ----------------------------------------------------------
+  // APPROVAL NODE VALIDATION
+  // ----------------------------------------------------------
+
+  for (const [index, node] of graph.nodes.entries()) {
+    if (
+      node.type === "approval" &&
+      node.assigneeId !== undefined &&
+      node.assigneeId !== null &&
+      !uuid.safeParse(node.assigneeId).success
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["nodes", index, "assigneeId"],
+        message: "Approval assignee must be a valid UUID",
+      });
+    }
+  }
+});
+
+// ============================================================
+// WORKFLOW ID
+// ============================================================
+
+export const workflowIdSchema = z.object({
+  id: uuid,
+});
+
+// ============================================================
+// CREATE WORKFLOW
+// ============================================================
+
+export const createWorkflowSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+
+  resourceType: z.string()
+    .trim()
+    .min(1)
+    .max(100)
+    .default("purchase_request"),
+
+  graph: workflowGraphSchema,
+}).strict();
+
+// ============================================================
+// CREATE WORKFLOW VERSION
+// ============================================================
+
+export const createWorkflowVersionSchema = z.object({
+  name: z.string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional(),
+
+  graph: workflowGraphSchema.optional(),
+}).strict().refine(
+  (value) =>
+    value.name !== undefined ||
+    value.graph !== undefined,
+  {
+    message:
+      "Provide a workflow name or graph to create a new version",
+  }
+);
+
+// ============================================================
+// PENDING APPROVAL TASKS
+// ============================================================
+
+export const pendingTasksSchema = z.object({
+  limit: z.coerce.number()
+    .int()
+    .min(1)
+    .max(100)
+    .default(50),
+
+  offset: z.coerce.number()
+    .int()
+    .min(0)
+    .max(100000)
+    .default(0),
+}).strict();
+
+// ============================================================
+// APPROVAL TASK ID
+// ============================================================
+
+export const taskIdSchema = z.object({
+  taskId: uuid,
+});
+
+// ============================================================
+// APPROVAL TASK ACTION
+// ============================================================
+
+export const taskActionSchema = z.object({
+  action: z.enum([
+    "approve",
+    "reject",
+    "request_changes",
+  ]),
+
+  comment: z.string()
+    .trim()
+    .max(4000)
+    .optional(),
+}).strict();
+
+
+==================== .\src\modules\workflows\workflows.types.js ====================
+
+/**
+ * RequestContext
+ * {
+ *   tenantId: string,
+ *   userId: string
+ * }
+ */
+
+/**
+ * WorkflowNodeType:
+ * 'start' | 'approval' | 'end'
+ */
+
+/**
+ * WorkflowNode
+ * {
+ *   id: string,
+ *   type: 'start' | 'approval' | 'end',
+ *   assigneeId?: string | null
+ * }
+ */
+
+/**
+ * WorkflowEdge
+ * {
+ *   from: string,
+ *   to: string
+ * }
+ */
+
+/**
+ * WorkflowGraph
+ * {
+ *   nodes: WorkflowNode[],
+ *   edges: WorkflowEdge[]
+ * }
+ */
+
+
+==================== .\src\modules\approvals\approvals.routes.js ====================
+// backend/src/modules/approvals/approvals.routes.js
+
+import { Router } from "express";
+import { z } from "zod";
+
+import { authenticate } from "../../middleware/authenticate.js";
+
+import {
+  listApprovals,
+  getApproval,
+  approveRequest,
+  rejectRequest,
+  getApprovalHistory,
+} from "./approvals.controller.js";
+
+const router = Router();
+
+const uuidSchema = z.string().uuid();
+
+function validateRequestId(req, res, next) {
+  const result = uuidSchema.safeParse(req.params.id);
+
+  if (!result.success) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid procurement request ID. A valid UUID is required.",
+    });
+  }
+
+  return next();
+}
+
+function validateListQuery(req, res, next) {
+  const schema = z.object({
+    status: z.string().trim().min(1).max(50).optional(),
+    search: z.string().trim().max(200).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  });
+
+  const result = schema.safeParse(req.query);
+
+  if (!result.success) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid approval list filters.",
+      errors: result.error.issues,
+    });
+  }
+
+  req.validatedQuery = result.data;
+  return next();
+}
+
+function validateDecisionBody(req, res, next) {
+  const schema = z.object({
+    comments: z.string().trim().max(2000).optional().default(""),
+  });
+
+  const result = schema.safeParse(req.body ?? {});
+
+  if (!result.success) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid approval decision data.",
+      errors: result.error.issues,
+    });
+  }
+
+  req.body = result.data;
+  return next();
+}
+
+// All approval endpoints require an authenticated user.
+router.use(authenticate);
+
+// GET /api/v1/approvals
+router.get("/", validateListQuery, listApprovals);
+
+// GET /api/v1/approvals/:id/history
+router.get("/:id/history", validateRequestId, getApprovalHistory);
+
+// POST /api/v1/approvals/:id/approve
+router.post(
+  "/:id/approve",
+  validateRequestId,
+  validateDecisionBody,
+  approveRequest,
+);
+
+// POST /api/v1/approvals/:id/reject
+router.post(
+  "/:id/reject",
+  validateRequestId,
+  validateDecisionBody,
+  rejectRequest,
+);
+
+// GET /api/v1/approvals/:id
+router.get("/:id", validateRequestId, getApproval);
+
+export default router;
+
+==================== .\src\modules\approvals\approvals.controller.js ====================
+// backend/src/modules/approvals/approvals.controller.js
+
+import * as approvalsService from "./approvals.service.js";
+
+function getRequestId(req) {
+  return req.params.id;
+}
+
+function getComments(req) {
+  return String(req.body?.comments ?? "").trim();
+}
+
+function sendError(res, error) {
+  const statusCode = error.statusCode || 500;
+
+  if (statusCode >= 500) {
+    console.error("[Approvals Controller]", error);
+  }
+
+  return res.status(statusCode).json({
+    success: false,
+    message:
+      statusCode >= 500
+        ? "An internal error occurred while processing the approval."
+        : error.message,
+  });
+}
+
+export async function listApprovals(req, res) {
+  try {
+    const result = await approvalsService.listApprovals(
+      req.user,
+      req.validatedQuery ?? req.query,
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Approval requests retrieved successfully.",
+      data: result.items,
+      pagination: result.pagination,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+}
+
+export async function getApproval(req, res) {
+  try {
+    const result = await approvalsService.getApproval(
+      req.user,
+      getRequestId(req),
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Approval request retrieved successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+}
+
+export async function approveRequest(req, res) {
+  try {
+    const result = await approvalsService.approveRequest(
+      req.user,
+      getRequestId(req),
+      getComments(req),
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Procurement request approved successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+}
+
+export async function rejectRequest(req, res) {
+  try {
+    const result = await approvalsService.rejectRequest(
+      req.user,
+      getRequestId(req),
+      getComments(req),
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Procurement request rejected successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+}
+
+export async function getApprovalHistory(req, res) {
+  try {
+    const result = await approvalsService.getHistory(
+      req.user,
+      getRequestId(req),
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Approval history retrieved successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+}
+
+==================== .\src\modules\approvals\approvals.service.js ====================
+// backend/src/modules/approvals/approvals.service.js
+
+import {
+  listApprovals as repositoryListApprovals,
+  findApprovalById,
+  decideApproval as repositoryDecideApproval,
+  getApprovalHistory,
+} from "./approvals.repository.js";
+
+function getRole(user) {
+  const role = user?.role ?? user?.roleName ?? user?.role_name;
+
+  if (typeof role === "string") {
+    return role.toLowerCase();
+  }
+
+  if (Array.isArray(user?.roles) && user.roles.length > 0) {
+    const firstRole = user.roles[0];
+
+    return String(
+      typeof firstRole === "string"
+        ? firstRole
+        : firstRole?.name ?? firstRole?.role ?? "",
+    ).toLowerCase();
+  }
+
+  return "";
+}
+
+function requireAuthenticatedUser(user) {
+  if (!user?.id && !user?.userId && !user?.user_id) {
+    const error = new Error("Authentication is required.");
+    error.statusCode = 401;
+    throw error;
+  }
+
+  if (!user?.tenantId && !user?.tenant_id) {
+    const error = new Error("Tenant context is missing for this user.");
+    error.statusCode = 403;
+    throw error;
+  }
+}
+
+function requireReviewer(user) {
+  requireAuthenticatedUser(user);
+
+  const role = getRole(user);
+
+  if (!["admin", "manager"].includes(role)) {
+    const error = new Error(
+      "Only tenant admins and managers can approve or reject procurement requests.",
+    );
+    error.statusCode = 403;
+    throw error;
+  }
+}
+
+export async function listApprovals(user, filters) {
+  requireAuthenticatedUser(user);
+
+  const normalizedFilters = {
+    status: filters.status || undefined,
+    search: filters.search?.trim() || undefined,
+    page: filters.page,
+    limit: filters.limit,
+  };
+
+  return repositoryListApprovals(user, normalizedFilters);
+}
+
+export async function getApproval(user, requestId) {
+  requireAuthenticatedUser(user);
+
+  const request = await findApprovalById(user, requestId);
+
+  if (!request) {
+    const error = new Error("Procurement request not found.");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  return request;
+}
+
+export async function approveRequest(user, requestId, comments = "") {
+  requireReviewer(user);
+
+  return repositoryDecideApproval(
+    user,
+    requestId,
+    "approve",
+    comments,
+  );
+}
+
+export async function rejectRequest(user, requestId, comments = "") {
+  requireReviewer(user);
+
+  if (!comments.trim()) {
+    const error = new Error("A rejection reason is required.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return repositoryDecideApproval(
+    user,
+    requestId,
+    "reject",
+    comments,
+  );
+}
+
+export async function getHistory(user, requestId) {
+  requireAuthenticatedUser(user);
+
+  return getApprovalHistory(user, requestId);
+}
