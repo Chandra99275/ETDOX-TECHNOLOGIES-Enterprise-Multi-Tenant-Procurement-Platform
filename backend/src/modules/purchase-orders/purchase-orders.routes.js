@@ -23,15 +23,18 @@ import {
 
 const router = Router();
 
-/**
- * All purchase-order endpoints require authentication.
- */
+// --------------------------------------------------
+// Authentication
+// All purchase-order endpoints require authentication.
+// --------------------------------------------------
+
 router.use(authenticate);
 
-/**
- * GET /api/v1/purchase-orders
- * List purchase orders.
- */
+// --------------------------------------------------
+// GET /api/v1/purchase-orders
+// List purchase orders.
+// --------------------------------------------------
+
 router.get(
   "/",
   requirePermission("purchase_orders:read"),
@@ -39,10 +42,11 @@ router.get(
   list
 );
 
-/**
- * POST /api/v1/purchase-orders
- * Create a purchase order.
- */
+// --------------------------------------------------
+// POST /api/v1/purchase-orders
+// Create a purchase order.
+// --------------------------------------------------
+
 router.post(
   "/",
   requirePermission("purchase_orders:manage"),
@@ -50,10 +54,11 @@ router.post(
   create
 );
 
-/**
- * GET /api/v1/purchase-orders/:id
- * Retrieve a purchase order.
- */
+// --------------------------------------------------
+// GET /api/v1/purchase-orders/:id
+// Retrieve purchase-order details.
+// --------------------------------------------------
+
 router.get(
   "/:id",
   requirePermission("purchase_orders:read"),
@@ -61,10 +66,11 @@ router.get(
   get
 );
 
-/**
- * POST /api/v1/purchase-orders/:id/approve
- * Approve a purchase order.
- */
+// --------------------------------------------------
+// POST /api/v1/purchase-orders/:id/approve
+// Approve a purchase order.
+// --------------------------------------------------
+
 router.post(
   "/:id/approve",
   requirePermission("purchase_orders:approve"),
@@ -73,10 +79,11 @@ router.post(
   approve
 );
 
-/**
- * POST /api/v1/purchase-orders/:id/issue
- * Issue a purchase order.
- */
+// --------------------------------------------------
+// POST /api/v1/purchase-orders/:id/issue
+// Issue an approved purchase order.
+// --------------------------------------------------
+
 router.post(
   "/:id/issue",
   requirePermission("purchase_orders:issue"),
@@ -85,10 +92,11 @@ router.post(
   issue
 );
 
-/**
- * POST /api/v1/purchase-orders/:id/acknowledge
- * Acknowledge a purchase order.
- */
+// --------------------------------------------------
+// POST /api/v1/purchase-orders/:id/acknowledge
+// Record supplier acknowledgement.
+// --------------------------------------------------
+
 router.post(
   "/:id/acknowledge",
   requirePermission("purchase_orders:acknowledge"),

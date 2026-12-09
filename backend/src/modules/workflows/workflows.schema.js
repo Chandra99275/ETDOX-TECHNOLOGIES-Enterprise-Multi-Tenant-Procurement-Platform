@@ -411,6 +411,10 @@ export const pendingTasksSchema = z.object({
     .min(0)
     .max(100000)
     .default(0),
+
+  // Optional cache-busting query parameter.
+  _: z.coerce.number()
+    .optional(),
 }).strict();
 
 // ============================================================

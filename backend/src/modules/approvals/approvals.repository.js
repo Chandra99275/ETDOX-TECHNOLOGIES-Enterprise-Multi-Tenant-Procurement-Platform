@@ -1,3 +1,4 @@
+
 // backend/src/modules/approvals/approvals.repository.js
 
 import { pool } from "../../config/database.js";
@@ -18,7 +19,8 @@ const COLUMN_CANDIDATES = {
   updatedAt: ["updated_at", "updatedAt"],
 };
 
-const quote = (identifier) => `"${String(identifier).replaceAll('"', '""')}"`;
+const quote = (identifier) =>
+  `"${String(identifier).replaceAll('"', '""')}"`;
 
 async function getColumns(client, tableName) {
   const result = await client.query(
@@ -33,7 +35,9 @@ async function getColumns(client, tableName) {
 }
 
 function findColumn(columns, candidates, required = true) {
-  const column = candidates.find((candidate) => columns.includes(candidate));
+  const column = candidates.find((candidate) =>
+    columns.includes(candidate),
+  );
 
   if (!column && required) {
     throw new Error(
@@ -48,7 +52,9 @@ function tenantIdFrom(user) {
   const tenantId = user?.tenantId ?? user?.tenant_id;
 
   if (!tenantId) {
-    const error = new Error("Authenticated user has no tenant ID.");
+    const error = new Error(
+      "Authenticated user has no tenant ID.",
+    );
     error.statusCode = 403;
     throw error;
   }
@@ -60,7 +66,9 @@ function userIdFrom(user) {
   const userId = user?.id ?? user?.userId ?? user?.user_id;
 
   if (!userId) {
-    const error = new Error("Authenticated user ID is missing.");
+    const error = new Error(
+      "Authenticated user ID is missing.",
+    );
     error.statusCode = 401;
     throw error;
   }
@@ -88,6 +96,7 @@ async function withTenantTransaction(user, callback) {
     const result = await callback(client);
 
     await client.query("COMMIT");
+
     return result;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
@@ -101,23 +110,45 @@ function mapRequest(row) {
   if (!row) return null;
 
   return {
-    id: row.id,
-    title: row.title ?? row.name ?? row.request_title ?? null,
+    id: row.id ?? row.request_id ?? row.purchase_request_id,
+    title:
+      row.title ??
+      row.name ??
+      row.request_title ??
+      null,
     description:
-      row.description ?? row.purpose ?? row.justification ?? null,
+      row.description ??
+      row.purpose ??
+      row.justification ??
+      null,
     amount:
-      row.amount ?? row.total_amount ?? row.estimated_amount ?? null,
-    currency: row.currency ?? row.currency_code ?? null,
+      row.amount ??
+      row.total_amount ??
+      row.estimated_amount ??
+      null,
+    currency:
+      row.currency ??
+      row.currency_code ??
+      null,
     status:
-      row.status ?? row.request_status ?? row.approval_status ?? null,
+      row.status ??
+      row.request_status ??
+      row.approval_status ??
+      null,
     requesterId:
       row.requester_id ??
       row.requested_by ??
       row.created_by ??
       row.user_id ??
       null,
-    createdAt: row.created_at ?? row.createdAt ?? null,
-    updatedAt: row.updated_at ?? row.updatedAt ?? null,
+    createdAt:
+      row.created_at ??
+      row.createdAt ??
+      null,
+    updatedAt:
+      row.updated_at ??
+      row.updatedAt ??
+      null,
     raw: row,
   };
 }
@@ -126,18 +157,46 @@ async function getRequestColumns(client) {
   const columns = await getColumns(client, REQUEST_TABLE);
 
   if (columns.length === 0) {
-    throw httpError(`Table "${REQUEST_TABLE}" was not found.`, 500);
+    throw httpError(
+      `Table "${REQUEST_TABLE}" was not found.`,
+      500,
+    );
   }
 
   return {
     all: columns,
-    tenant: findColumn(columns, COLUMN_CANDIDATES.tenant),
-    id: findColumn(columns, COLUMN_CANDIDATES.id),
-    title: findColumn(columns, COLUMN_CANDIDATES.title, false),
-    status: findColumn(columns, COLUMN_CANDIDATES.status),
-    amount: findColumn(columns, COLUMN_CANDIDATES.amount, false),
-    currency: findColumn(columns, COLUMN_CANDIDATES.currency, false),
-    requester: findColumn(columns, COLUMN_CANDIDATES.requester, false),
+    tenant: findColumn(
+      columns,
+      COLUMN_CANDIDATES.tenant,
+    ),
+    id: findColumn(
+      columns,
+      COLUMN_CANDIDATES.id,
+    ),
+    title: findColumn(
+      columns,
+      COLUMN_CANDIDATES.title,
+      false,
+    ),
+    status: findColumn(
+      columns,
+      COLUMN_CANDIDATES.status,
+    ),
+    amount: findColumn(
+      columns,
+      COLUMN_CANDIDATES.amount,
+      false,
+    ),
+    currency: findColumn(
+      columns,
+      COLUMN_CANDIDATES.currency,
+      false,
+    ),
+    requester: findColumn(
+      columns,
+      COLUMN_CANDIDATES.requester,
+      false,
+    ),
     description: findColumn(
       columns,
       COLUMN_CANDIDATES.description,
@@ -157,37 +216,65 @@ async function getRequestColumns(client) {
 }
 
 function selectList(columns) {
-  return columns.all.map((column) => quote(column)).join(", ");
+  return columns.all
+    .map((column) => quote(column))
+    .join(", ");
 }
+
+// Statuses accepted by the purchase_requests database constraint.
+const PENDING_STATUSES = [
+  "SUBMITTED",
+  "PENDING",
+  "PENDING_APPROVAL",
+  "PENDING_FINANCE",
+  "IN_REVIEW",
+  "IN_APPROVAL",
+];
 
 export async function listApprovals(user, filters = {}) {
   return withTenantTransaction(user, async (client) => {
     const columns = await getRequestColumns(client);
+
     const conditions = [];
     const params = [];
 
     if (filters.status) {
-      params.push(filters.status);
-      conditions.push(`${quote(columns.status)}::text = $${params.length}`);
-    } else {
-      // Show requests awaiting an approval decision by default.
-      conditions.push(
-        `LOWER(${quote(columns.status)}::text) IN ('submitted', 'pending', 'pending_approval', 'in_review')`,
+      params.push(
+        String(filters.status).trim().toUpperCase(),
       );
+
+      conditions.push(
+        `UPPER(${quote(columns.status)}::text) = $${params.length}`,
+      );
+    } else {
+      conditions.push(
+        `UPPER(${quote(columns.status)}::text) = ANY($1::text[])`,
+      );
+
+      params.push(PENDING_STATUSES);
     }
 
     if (filters.search && columns.title) {
       params.push(`%${filters.search}%`);
+
       conditions.push(
         `${quote(columns.title)}::text ILIKE $${params.length}`,
       );
     }
 
-    const page = Math.max(1, Number.parseInt(filters.page, 10) || 1);
+    const page = Math.max(
+      1,
+      Number.parseInt(filters.page, 10) || 1,
+    );
+
     const limit = Math.min(
       100,
-      Math.max(1, Number.parseInt(filters.limit, 10) || 20),
+      Math.max(
+        1,
+        Number.parseInt(filters.limit, 10) || 20,
+      ),
     );
+
     const offset = (page - 1) * limit;
 
     const where = conditions.length
@@ -201,7 +288,11 @@ export async function listApprovals(user, filters = {}) {
       params,
     );
 
-    const dataParams = [...params, limit, offset];
+    const dataParams = [
+      ...params,
+      limit,
+      offset,
+    ];
 
     const result = await client.query(
       `SELECT ${selectList(columns)}
@@ -223,7 +314,9 @@ export async function listApprovals(user, filters = {}) {
         page,
         limit,
         total: countResult.rows[0].total,
-        totalPages: Math.ceil(countResult.rows[0].total / limit),
+        totalPages: Math.ceil(
+          countResult.rows[0].total / limit,
+        ),
       },
     };
   });
@@ -254,10 +347,17 @@ export async function decideApproval(
   const tenantId = tenantIdFrom(user);
   const actorId = userIdFrom(user);
 
+  if (!["approve", "reject"].includes(decision)) {
+    throw httpError(
+      "Invalid approval decision.",
+      400,
+    );
+  }
+
   return withTenantTransaction(user, async (client) => {
     const columns = await getRequestColumns(client);
 
-    // Lock the request to prevent two reviewers deciding simultaneously.
+    // Lock the request to prevent simultaneous decisions.
     const locked = await client.query(
       `SELECT ${selectList(columns)}
          FROM ${quote(REQUEST_TABLE)}
@@ -267,34 +367,48 @@ export async function decideApproval(
     );
 
     if (locked.rowCount === 0) {
-      throw httpError("Procurement request not found.", 404);
+      throw httpError(
+        "Procurement request not found.",
+        404,
+      );
     }
 
     const current = locked.rows[0];
+
     const currentStatus = String(
       current[columns.status] ?? "",
-    ).toLowerCase();
+    )
+      .trim()
+      .toUpperCase();
 
     const allowedStatuses = [
-      "submitted",
-      "pending",
-      "pending_approval",
-      "in_review",
+      ...PENDING_STATUSES,
     ];
 
     if (!allowedStatuses.includes(currentStatus)) {
       throw httpError(
-        `This request cannot be decided from its current status: ${currentStatus || "unknown"}.`,
+        `This request cannot be decided from its current status: ${currentStatus || "UNKNOWN"}.`,
         409,
       );
     }
 
-    const nextStatus = decision === "approve" ? "approved" : "rejected";
-    const setParts = [`${quote(columns.status)} = $1`];
+    // IMPORTANT:
+    // PostgreSQL purchase_requests_status_check requires uppercase.
+    const nextStatus =
+      decision === "approve"
+        ? "APPROVED"
+        : "REJECTED";
+
+    const setParts = [
+      `${quote(columns.status)} = $1`,
+    ];
+
     const params = [nextStatus];
 
     if (columns.updatedAt) {
-      setParts.push(`${quote(columns.updatedAt)} = CURRENT_TIMESTAMP`);
+      setParts.push(
+        `${quote(columns.updatedAt)} = CURRENT_TIMESTAMP`,
+      );
     }
 
     params.push(String(requestId));
@@ -307,9 +421,11 @@ export async function decideApproval(
       params,
     );
 
-    // Record the decision. The history table is deliberately not created
-    // automatically; use the SQL provided below to install it safely.
-    const historyColumns = await getColumns(client, HISTORY_TABLE);
+    // Record approval history.
+    const historyColumns = await getColumns(
+      client,
+      HISTORY_TABLE,
+    );
 
     if (historyColumns.length === 0) {
       throw httpError(
@@ -327,8 +443,8 @@ export async function decideApproval(
       created_at: new Date(),
     };
 
-    const insertColumns = Object.keys(historyData).filter((column) =>
-      historyColumns.includes(column),
+    const insertColumns = Object.keys(historyData).filter(
+      (column) => historyColumns.includes(column),
     );
 
     for (const requiredColumn of [
@@ -345,8 +461,13 @@ export async function decideApproval(
       }
     }
 
-    const values = insertColumns.map((column) => historyData[column]);
-    const placeholders = values.map((_, index) => `$${index + 1}`);
+    const values = insertColumns.map(
+      (column) => historyData[column],
+    );
+
+    const placeholders = values.map(
+      (_, index) => `$${index + 1}`,
+    );
 
     await client.query(
       `INSERT INTO ${quote(HISTORY_TABLE)}
@@ -372,10 +493,16 @@ export async function getApprovalHistory(user, requestId) {
     );
 
     if (requestResult.rowCount === 0) {
-      throw httpError("Procurement request not found.", 404);
+      throw httpError(
+        "Procurement request not found.",
+        404,
+      );
     }
 
-    const historyColumns = await getColumns(client, HISTORY_TABLE);
+    const historyColumns = await getColumns(
+      client,
+      HISTORY_TABLE,
+    );
 
     if (historyColumns.length === 0) {
       throw httpError(
