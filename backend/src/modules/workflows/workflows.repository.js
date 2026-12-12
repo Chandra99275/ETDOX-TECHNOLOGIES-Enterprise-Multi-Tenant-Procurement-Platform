@@ -40,6 +40,11 @@ function validateGraph(graph) {
   const parsed = workflowGraphSchema.safeParse(graph);
 
   if (!parsed.success) {
+    console.error(
+      "[ETDOX WORKFLOW] Invalid graph:",
+      parsed.error.flatten()
+    );
+
     throw new AppError(
       422,
       "INVALID_WORKFLOW",
@@ -917,29 +922,68 @@ export async function listPendingTasks(context, options = {}) {
     const result = await client.query(
       `SELECT
          t.*,
+
          r.resource_type,
          r.resource_id,
          r.active_node,
+
          d.name AS workflow_name,
+
          pr.request_number,
          pr.total_amount,
          pr.currency,
-         pr.requester_id
+         pr.requester_id,
+         pr.created_at AS submitted_at,
+
+         COALESCE(
+           NULLIF(
+             CONCAT_WS(
+               ' ',
+               NULLIF(to_jsonb(u)->>'first_name', ''),
+               NULLIF(to_jsonb(u)->>'last_name', '')
+             ),
+             ''
+           ),
+           NULLIF(to_jsonb(u)->>'full_name', ''),
+           NULLIF(to_jsonb(u)->>'name', ''),
+           NULLIF(to_jsonb(u)->>'email', ''),
+           pr.requester_id::text
+         ) AS requester_name,
+
+         to_jsonb(u)->>'email' AS requester_email,
+
+         COALESCE(
+           NULLIF(to_jsonb(pr)->>'description', ''),
+           NULLIF(to_jsonb(pr)->>'title', ''),
+           NULLIF(to_jsonb(pr)->>'justification', ''),
+           NULLIF(to_jsonb(pr)->>'purpose', ''),
+           'Purchase request'
+         ) AS description
+
        FROM public.approval_tasks t
+
        JOIN public.workflow_runs r
          ON r.tenant_id = t.tenant_id
         AND r.id = t.workflow_run_id
+
        JOIN public.workflow_definitions d
          ON d.tenant_id = r.tenant_id
         AND d.id = r.definition_id
+
        LEFT JOIN public.purchase_requests pr
          ON pr.tenant_id = r.tenant_id
         AND r.resource_type = 'purchase_request'
         AND pr.id = r.resource_id
+
+       LEFT JOIN public.users u
+         ON u.tenant_id = pr.tenant_id
+        AND u.id = pr.requester_id
+
        WHERE t.tenant_id = $1
          AND t.status = $3
          AND t.assignee_id = $2
          AND r.status = $4
+
        ORDER BY t.due_at NULLS LAST, t.id
        LIMIT $5 OFFSET $6`,
       [
@@ -1101,7 +1145,6 @@ export async function actOnTask(context, taskId, input = {}) {
           ? TASK_REJECTED
           : TASK_CHANGES_REQUESTED;
 
-    // FIX: approval_tasks has no updated_at column.
     const updatedTask = await client.query(
       `UPDATE public.approval_tasks
        SET status = $3,
@@ -1145,7 +1188,6 @@ export async function actOnTask(context, taskId, input = {}) {
       requestStatus =
         action === "reject" ? "REJECTED" : "CHANGES_REQUESTED";
 
-      // FIX: approval_tasks has no updated_at column.
       await client.query(
         `UPDATE public.approval_tasks
          SET status = 'CANCELLED'
@@ -1206,7 +1248,6 @@ export async function actOnTask(context, taskId, input = {}) {
         const stage = nextApprovalStage(graph, activeNodes);
 
         if (stage.nodeIds.length > 0) {
-          // Validate the next stage before assigning tasks.
           await validateStageAssignees(
             client,
             context.tenantId,
@@ -1214,7 +1255,6 @@ export async function actOnTask(context, taskId, input = {}) {
             stage.nodeIds
           );
 
-          // Create pending tasks for the next assigned users.
           await createStageTasks(
             client,
             context,
@@ -1237,7 +1277,6 @@ export async function actOnTask(context, taskId, input = {}) {
             ]
           );
 
-          // Update purchase request status for the next stage.
           requestStatus = await updatePurchaseRequestStage(
             client,
             context,
@@ -1267,7 +1306,6 @@ export async function actOnTask(context, taskId, input = {}) {
             );
           }
 
-          // All approval stages have been completed.
           runStatus = RUN_APPROVED;
           requestStatus = "APPROVED";
           currentActiveNodes = [];
@@ -1383,8 +1421,10 @@ export async function actOnTask(context, taskId, input = {}) {
       } else if (requestStatus === "PENDING_FINANCE") {
         message = "Approval successful. Request forwarded to Finance.";
       } else if (requestStatus === "IN_APPROVAL") {
+        const nextNodeNames = currentActiveNodes.join(", ");
+
         message =
-          "Approval successful. Request forwarded to the next assigned approval stage.";
+          `Approval successful. Request forwarded to the next assigned approval stage: ${nextNodeNames}.`;
       } else {
         message =
           "Approval successful. Remaining approvals are being processed.";
